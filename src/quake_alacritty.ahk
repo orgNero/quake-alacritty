@@ -537,32 +537,15 @@ ClearDividers(mon := 0)
 }
 
 ; Helper: Creates a click-through divider line tracked per monitor
-CreateDivider(arg1, arg2, arg3, arg4, arg5, arg6 := "")
+; rect: {x, y, w, h} in physical pixels, as produced by QuakeComputeLayout.
+CreateDivider(mon, rect, color)
 {
     global g_MonitorDividers, g_Dividers
-    if (arg6 != "")
-    {
-        mon   := arg1
-        x     := arg2
-        y     := arg3
-        w     := arg4
-        h     := arg5
-        color := arg6
-    }
-    else
-    {
-        mon   := 0
-        x     := arg1
-        y     := arg2
-        w     := arg3
-        h     := arg4
-        color := arg5
-    }
 
     ; +AlwaysOnTop, -Caption, +ToolWindow, +E0x20 (click-through WS_EX_TRANSPARENT), -DPIScale (pixel-accurate)
     div := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x20 -DPIScale")
     div.BackColor := color
-    div.Show(Format("x{1} y{2} w{3} h{4} NoActivate", x, y, w, h))
+    div.Show(Format("x{1} y{2} w{3} h{4} NoActivate", rect.x, rect.y, rect.w, rect.h))
 
     if (!g_MonitorDividers.Has(mon))
         g_MonitorDividers[mon] := []
@@ -987,271 +970,28 @@ TileAlacritty(targetMon := 0, syncWindows := true)
         }
     }
 
-    ; 2. Work area dimensions (avoids taskbar)
+    ; 2. Work area (avoids taskbar), then the pure geometry engine owns every
+    ; pane and divider rectangle: this routine only moves windows (DEC-10).
     MonitorGetWorkArea(targetMon, &wLeft, &wTop, &wRight, &wBottom)
-    totalWidth  := wRight - wLeft
-    totalHeight := wBottom - wTop
-    gap         := (count > 1) ? g_BorderGap : 0
+    gap := (count > 1) ? g_BorderGap : 0
 
-    ; -------------------------------------------------------------
-    ; Case 1: Exactly 1 window
-    ; -------------------------------------------------------------
-    if (count == 1)
-    {
-        hwnd := windows[1]
-        if (curSinglePaneSide == "left")
-        {
-            thisW := Floor((totalWidth - gap) / 2)
-            MovePane(hwnd, wLeft, wTop, thisW, totalHeight)
-        }
-        else if (curSinglePaneSide == "right")
-        {
-            thisW := Floor((totalWidth - gap) / 2)
-            currentX := wLeft + totalWidth - thisW
-            MovePane(hwnd, currentX, wTop, thisW, totalHeight)
-        }
-        else
-        {
-            topHeight := Floor(totalHeight * g_VisorHeightPercent)
-            MovePane(hwnd, wLeft, wTop, totalWidth, topHeight)
-        }
+    layout := QuakeComputeLayout(
+        { left: wLeft, top: wTop, right: wRight, bottom: wBottom },
+        count,
+        { gap: gap
+        , visorHeightPercent: g_VisorHeightPercent
+        , tileLayout: curTileLayout
+        , twoPaneLayout: curTwoPaneLayout
+        , singlePaneSide: curSinglePaneSide })
+
+    if (layout.panes.Length != count) {
+        LogWrite("ERROR", "tile: geometry returned " . layout.panes.Length . " panes for " . count . " window(s)")
         return
     }
-
-    ; -------------------------------------------------------------
-    ; Case 2: Exactly 2 windows
-    ; -------------------------------------------------------------
-    if (count == 2)
-    {
-        if (curTwoPaneLayout == "top-bottom" || curTwoPaneLayout == "horizontal-full" || curTwoPaneLayout == "horizontal")
-        {
-            availHeight := totalHeight - gap
-            h1 := Floor(availHeight / 2)
-            h2 := availHeight - h1
-
-            MovePane(windows[1], wLeft, wTop, totalWidth, h1)
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft, wTop + h1, totalWidth, gap, g_BorderColor)
-            MovePane(windows[2], wLeft, wTop + h1 + gap, totalWidth, h2)
-        }
-        else if (curTwoPaneLayout == "left-stacked")
-        {
-            colW := Floor((totalWidth - gap) / 2)
-            availHeight := totalHeight - gap
-            h1 := Floor(availHeight / 2)
-            h2 := availHeight - h1
-
-            MovePane(windows[1], wLeft, wTop, colW, h1)
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft, wTop + h1, colW, gap, g_BorderColor)
-            MovePane(windows[2], wLeft, wTop + h1 + gap, colW, h2)
-        }
-        else if (curTwoPaneLayout == "right-stacked")
-        {
-            colW := Floor((totalWidth - gap) / 2)
-            leftX := wLeft + totalWidth - colW
-            availHeight := totalHeight - gap
-            h1 := Floor(availHeight / 2)
-            h2 := availHeight - h1
-
-            MovePane(windows[1], leftX, wTop, colW, h1)
-            if (gap > 0)
-                CreateDivider(targetMon, leftX, wTop + h1, colW, gap, g_BorderColor)
-            MovePane(windows[2], leftX, wTop + h1 + gap, colW, h2)
-        }
-        else ; "side-by-side-visor" or "side-by-side-full"
-        {
-            paneHeight := (curTwoPaneLayout == "side-by-side-full") ? totalHeight : Floor(totalHeight * g_VisorHeightPercent)
-            availWidth := totalWidth - gap
-            col1W := Floor(availWidth / 2)
-            col2W := availWidth - col1W
-
-            MovePane(windows[1], wLeft, wTop, col1W, paneHeight)
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft + col1W, wTop, gap, paneHeight, g_BorderColor)
-            MovePane(windows[2], wLeft + col1W + gap, wTop, col2W, paneHeight)
-        }
-        return
-    }
-
-    ; -------------------------------------------------------------
-    ; Case 3: Exactly 3 windows (4 Cardinal Master Orientations)
-    ; -------------------------------------------------------------
-    if (count == 3)
-    {
-        if (curTileLayout == "top")
-        {
-            ; Top-Master: 1 top pane (100% width), 2 bottom panes (50%/50% width)
-            availHeight := totalHeight - gap
-            topHeight   := Floor(availHeight / 2)
-            botHeight   := availHeight - topHeight
-            botY        := wTop + topHeight + gap
-
-            availWidth  := totalWidth - gap
-            bot1W       := Floor(availWidth / 2)
-            bot2W       := availWidth - bot1W
-
-            ; Window 1: Top Master
-            MovePane(windows[1], wLeft, wTop, totalWidth, topHeight)
-
-            ; Full-width horizontal divider
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft, wTop + topHeight, totalWidth, gap, g_BorderColor)
-
-            ; Window 2: Bottom-Left
-            MovePane(windows[2], wLeft, botY, bot1W, botHeight)
-
-            ; Bottom vertical divider
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft + bot1W, botY, gap, botHeight, g_BorderColor)
-
-            ; Window 3: Bottom-Right
-            MovePane(windows[3], wLeft + bot1W + gap, botY, bot2W, botHeight)
-        }
-        else if (curTileLayout == "left")
-        {
-            ; Left-Master: Left pane 100% height, Right column 2 stacked panes
-            availWidth  := totalWidth - gap
-            masterWidth := Floor(availWidth / 2)
-            rightWidth  := availWidth - masterWidth
-            rightX      := wLeft + masterWidth + gap
-
-            availHeight := totalHeight - gap
-            h1          := Floor(availHeight / 2)
-            h2          := availHeight - h1
-
-            ; Window 1: Left Master (100% height)
-            MovePane(windows[1], wLeft, wTop, masterWidth, totalHeight)
-
-            ; Full-height vertical divider
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft + masterWidth, wTop, gap, totalHeight, g_BorderColor)
-
-            ; Window 2: Top-Right
-            MovePane(windows[2], rightX, wTop, rightWidth, h1)
-
-            ; Horizontal divider in right column
-            if (gap > 0)
-                CreateDivider(targetMon, rightX, wTop + h1, rightWidth, gap, g_BorderColor)
-
-            ; Window 3: Bottom-Right
-            MovePane(windows[3], rightX, wTop + h1 + gap, rightWidth, h2)
-        }
-        else if (curTileLayout == "right")
-        {
-            ; Right-Master: Right pane 100% height, Left column 2 stacked panes
-            ; Reading order: [1: Top-Left, 2: Right-Master, 3: Bottom-Left]
-            availWidth  := totalWidth - gap
-            leftWidth   := Floor(availWidth / 2)
-            masterWidth := availWidth - leftWidth
-            rightX      := wLeft + leftWidth + gap
-
-            availHeight := totalHeight - gap
-            h1          := Floor(availHeight / 2)
-            h2          := availHeight - h1
-
-            ; Window 1: Top-Left
-            MovePane(windows[1], wLeft, wTop, leftWidth, h1)
-
-            ; Horizontal divider in left column
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft, wTop + h1, leftWidth, gap, g_BorderColor)
-
-            ; Window 3: Bottom-Left
-            MovePane(windows[3], wLeft, wTop + h1 + gap, leftWidth, h2)
-
-            ; Full-height vertical divider
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft + leftWidth, wTop, gap, totalHeight, g_BorderColor)
-
-            ; Window 2: Right Master (100% height)
-            MovePane(windows[2], rightX, wTop, masterWidth, totalHeight)
-        }
-        else ; "bottom" (default)
-        {
-            ; Bottom-Master: 2 top panes (50%/50% width), 1 bottom master pane (100% width)
-            availHeight := totalHeight - gap
-            topHeight   := Floor(availHeight / 2)
-            botHeight   := availHeight - topHeight
-            botY        := wTop + topHeight + gap
-
-            availWidth  := totalWidth - gap
-            top1W       := Floor(availWidth / 2)
-            top2W       := availWidth - top1W
-
-            ; Window 1: Top-Left
-            MovePane(windows[1], wLeft, wTop, top1W, topHeight)
-
-            ; Top vertical divider
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft + top1W, wTop, gap, topHeight, g_BorderColor)
-
-            ; Window 2: Top-Right
-            MovePane(windows[2], wLeft + top1W + gap, wTop, top2W, topHeight)
-
-            ; Full-width horizontal divider
-            if (gap > 0)
-                CreateDivider(targetMon, wLeft, wTop + topHeight, totalWidth, gap, g_BorderColor)
-
-            ; Window 3: Bottom Master (100% width)
-            MovePane(windows[3], wLeft, botY, totalWidth, botHeight)
-        }
-        return
-    }
-
-    ; -------------------------------------------------------------
-    ; Case 4: 4 windows (2x2 Quad Grid) or general N-window distribution
-    ; -------------------------------------------------------------
-    topCount := Ceil(count / 2)
-    botCount := count - topCount
-
-    availHeight := totalHeight - gap
-    topHeight   := Floor(availHeight / 2)
-    botHeight   := availHeight - topHeight
-    botY        := wTop + topHeight + gap
-
-    ; 3. Tile Top Row (with vertical dividers between adjacent windows)
-    topAvailWidth   := totalWidth - ((topCount - 1) * gap)
-    baseTopColWidth := Floor(topAvailWidth / topCount)
-    currentX := wLeft
-    Loop topCount {
-        idx := A_Index
-        hwnd := windows[idx]
-        thisW := (idx == topCount) ? (wLeft + totalWidth - currentX) : baseTopColWidth
-        MovePane(hwnd, currentX, wTop, thisW, topHeight)
-        currentX += thisW
-
-        if (idx < topCount && gap > 0)
-        {
-            CreateDivider(targetMon, currentX, wTop, gap, topHeight, g_BorderColor)
-            currentX += gap
-        }
-    }
-
-    ; 4. Tile Bottom Row (if any, with horizontal divider and vertical dividers)
-    if (botCount > 0)
-    {
-        ; Horizontal divider between top and bottom rows
-        if (gap > 0)
-            CreateDivider(targetMon, wLeft, wTop + topHeight, totalWidth, gap, g_BorderColor)
-
-        botAvailWidth   := totalWidth - ((botCount - 1) * gap)
-        baseBotColWidth := Floor(botAvailWidth / botCount)
-        currentX := wLeft
-        Loop botCount {
-            idx := A_Index
-            hwnd := windows[topCount + idx]
-            thisW := (idx == botCount) ? (wLeft + totalWidth - currentX) : baseBotColWidth
-            MovePane(hwnd, currentX, botY, thisW, botHeight)
-            currentX += thisW
-
-            if (idx < botCount && gap > 0)
-            {
-                CreateDivider(targetMon, currentX, botY, gap, botHeight, g_BorderColor)
-                currentX += gap
-            }
-        }
-    }
+    for idx, rect in layout.panes
+        MovePane(windows[idx], rect.x, rect.y, rect.w, rect.h)
+    for rect in layout.dividers
+        CreateDivider(targetMon, rect, g_BorderColor)
 }
 
 ; -------------------------------------------------------------
