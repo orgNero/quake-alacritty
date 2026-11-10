@@ -1043,6 +1043,401 @@ QuakeTransitionSelfTest()
 }
 
 ; -------------------------------------------------------------
+; Monitor fingerprints (identity and matching, DEC-11)
+; -------------------------------------------------------------
+; Workspace identity is a fingerprint of the physical display, never an ordinal
+; and never its bounds: the trimmed display name is the key, a blank name
+; becomes DISPLAY#<index>, and a name shared by two displays gets <name>#<index>
+; on every duplicate. Comparing keys case-insensitively is enough because the
+; key is stored upper-cased; bounds and DPI are metadata only, so a resolution
+; or DPI change keeps the workspace on the same physical display.
+
+; Builds the raw input for one descriptor. Vectors use this so their geometry
+; stays readable; the fields are exactly the raw item contract below.
+QMonitorRaw(name, index, left, top, right, bottom, primary := false, dpi := 0)
+{
+    return {name: name, index: index, left: left, top: top,
+            right: right, bottom: bottom, primary: primary, dpi: dpi}
+}
+
+; Turns raw display items into descriptors with a stable identity key.
+; rawItems: Array<{name, index, left, top, right, bottom, primary, dpi}>.
+; Returns:  Array<{key, name, index, left, top, right, bottom, primary, dpi,
+;                  width, height, cx, cy}>.
+; key  is the upper-cased fingerprint used for comparison.
+; name keeps the display name, or the DISPLAY#<index> fallback.
+; cx/cy are the bounds centre (fractional for odd-sized bounds).
+QuakeBuildMonitorDescriptors(rawItems)
+{
+    names := []
+    counts := Map()
+    for item in rawItems
+    {
+        name := Trim(item.name)
+        if (name == "")
+            name := "DISPLAY#" . item.index
+        names.Push(name)
+        upper := StrUpper(name)
+        counts[upper] := counts.Has(upper) ? counts[upper] + 1 : 1
+    }
+
+    descs := []
+    for i, item in rawItems
+    {
+        name := names[i]
+        base := (counts[StrUpper(name)] > 1) ? name . "#" . item.index : name
+        descs.Push({
+            key: StrUpper(base),
+            name: name,
+            index: item.index,
+            left: item.left, top: item.top, right: item.right, bottom: item.bottom,
+            primary: item.primary,
+            dpi: item.dpi,
+            width: item.right - item.left,
+            height: item.bottom - item.top,
+            cx: (item.left + item.right) / 2,
+            cy: (item.top + item.bottom) / 2
+        })
+    }
+    return descs
+}
+
+; Overlapping area of two rectangles, in square pixels (0 when they do not
+; overlap; touching edges do not count).
+QMonitorIntersectionArea(a, b)
+{
+    left := Max(a.left, b.left)
+    top := Max(a.top, b.top)
+    right := Min(a.right, b.right)
+    bottom := Min(a.bottom, b.bottom)
+    if (right <= left || bottom <= top)
+        return 0
+    return (right - left) * (bottom - top)
+}
+
+; Squared Euclidean distance between two descriptor centres, in square pixels.
+; Squared is exact integer arithmetic and orders exactly as the distance does.
+QMonitorCentreDistance(a, b)
+{
+    dx := a.cx - b.cx
+    dy := a.cy - b.cy
+    return dx * dx + dy * dy
+}
+
+; True when a candidate beats the current best under the DEC-11 tie-breaks:
+; larger overlap, then smaller centre distance, then the new display's primary
+; flag, then the lower ordinal. bestCand is 0 when nothing is chosen yet.
+QMonitorCandidateBetter(area, dist, cand, bestArea, bestDist, bestCand)
+{
+    if (!IsObject(bestCand))
+        return true
+    if (area != bestArea)
+        return area > bestArea
+    if (dist != bestDist)
+        return dist < bestDist
+    if ((cand.primary ? 1 : 0) != (bestCand.primary ? 1 : 0))
+        return (cand.primary ? 1 : 0)
+    return cand.index < bestCand.index
+}
+
+; Decides how old displays map onto the current topology.
+; oldDescs, newDescs: descriptor arrays from QuakeBuildMonitorDescriptors.
+; Returns: Array<{oldKey, newKey, reason, area, distance}> in old-descriptor
+;          order. reason is "key" | "overlap" | "nearest"; area is the
+;          intersection area and distance the squared centre distance (both 0
+;          for a key match). Old descriptors with no match are absent, and a
+;          new descriptor is used at most once, so surplus old workspaces stay
+;          unmatched instead of being duplicated onto the primary display.
+QuakeMatchMonitors(oldDescs, newDescs)
+{
+    used := []
+    for new in newDescs
+        used.Push(false)
+
+    slots := []
+    for oi, old in oldDescs
+    {
+        slots.Push(0)
+        ; 1. An exact fingerprint keeps the workspace on the same display.
+        for ni, new in newDescs
+        {
+            if (used[ni] || StrUpper(old.key) != StrUpper(new.key))
+                continue
+            used[ni] := true
+            slots[oi] := {
+                oldKey: old.key, newKey: new.key, reason: "key",
+                area: QMonitorIntersectionArea(old, new), distance: 0
+            }
+            break
+        }
+    }
+
+    ; 2. Otherwise the largest overlap, 3. otherwise the nearest centre.
+    for oi, old in oldDescs
+    {
+        if (IsObject(slots[oi]))
+            continue
+        bestIndex := 0
+        bestArea := 0
+        bestDist := 0
+        for ni, new in newDescs
+        {
+            if (used[ni])
+                continue
+            area := QMonitorIntersectionArea(old, new)
+            dist := QMonitorCentreDistance(old, new)
+            if (QMonitorCandidateBetter(area, dist, new, bestArea, bestDist,
+                                        (bestIndex == 0) ? 0 : newDescs[bestIndex]))
+            {
+                bestIndex := ni
+                bestArea := area
+                bestDist := dist
+            }
+        }
+        if (bestIndex == 0)
+            continue
+        used[bestIndex] := true
+        slots[oi] := {
+            oldKey: old.key,
+            newKey: newDescs[bestIndex].key,
+            reason: (bestArea > 0) ? "overlap" : "nearest",
+            area: bestArea,
+            distance: bestDist
+        }
+    }
+
+    matches := []
+    for slot in slots
+        if (IsObject(slot))
+            matches.Push(slot)
+    return matches
+}
+
+; Compares one vector's literal match list with the computed one.
+; Returns "" on a match, or a short description of the first difference.
+QMonitorMatchMismatch(vec, actual)
+{
+    if (actual.Length != vec.expected.Length)
+        return "match count " . actual.Length . " != " . vec.expected.Length
+
+    for i, expected in vec.expected
+    {
+        got := actual[i]
+        if (got.oldKey != expected.oldKey || got.newKey != expected.newKey
+            || got.reason != expected.reason || got.area != expected.area
+            || got.distance != expected.distance)
+            return "match " . i . " (" . got.oldKey . "->" . got.newKey . ","
+                . got.reason . "," . got.area . "," . got.distance . ") != ("
+                . expected.oldKey . "->" . expected.newKey . ","
+                . expected.reason . "," . expected.area . ","
+                . expected.distance . ")"
+    }
+    return ""
+}
+
+; Literal match vectors. Every expected tuple is hand-written, never produced by
+; calling the builder or the matcher. Displays are 1000x1000 blocks on a common
+; origin unless a case states otherwise.
+QuakeMonitorMatchVectors()
+{
+    return [
+        {
+            name: "same keys keep every display",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000, true),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000)],
+            newItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000, true),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000)],
+            expected: [
+                {oldKey: "LEFT", newKey: "LEFT", reason: "key", area: 1000000, distance: 0},
+                {oldKey: "RIGHT", newKey: "RIGHT", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "reordered displays match by key",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000, true)],
+            newItems: [QMonitorRaw("right", 1, 1000, 0, 2000, 1000, true),
+                       QMonitorRaw("left", 2, 0, 0, 1000, 1000)],
+            expected: [
+                {oldKey: "LEFT", newKey: "LEFT", reason: "key", area: 1000000, distance: 0},
+                {oldKey: "RIGHT", newKey: "RIGHT", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "middle display removed leaves the survivors exact",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("middle", 2, 1000, 0, 2000, 1000),
+                       QMonitorRaw("right", 3, 2000, 0, 3000, 1000)],
+            newItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("right", 2, 2000, 0, 3000, 1000)],
+            expected: [
+                {oldKey: "LEFT", newKey: "LEFT", reason: "key", area: 1000000, distance: 0},
+                {oldKey: "RIGHT", newKey: "RIGHT", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "renamed middle display maps by overlap",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("middle", 2, 1000, 0, 2000, 1000),
+                       QMonitorRaw("right", 3, 2000, 0, 3000, 1000)],
+            newItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("\\.\DISPLAY9", 2, 900, 0, 2100, 1000),
+                       QMonitorRaw("right", 3, 2000, 0, 3000, 1000)],
+            expected: [
+                {oldKey: "LEFT", newKey: "LEFT", reason: "key", area: 1000000, distance: 0},
+                {oldKey: "MIDDLE", newKey: "\\.\DISPLAY9", reason: "overlap", area: 1000000, distance: 0},
+                {oldKey: "RIGHT", newKey: "RIGHT", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "one display added leaves the newcomer unused",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000)],
+            newItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000),
+                       QMonitorRaw("extra", 3, 2000, 0, 3000, 1000)],
+            expected: [
+                {oldKey: "LEFT", newKey: "LEFT", reason: "key", area: 1000000, distance: 0},
+                {oldKey: "RIGHT", newKey: "RIGHT", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "resolution change keeps the key",
+            oldItems: [QMonitorRaw("main", 1, 0, 0, 1920, 1040)],
+            newItems: [QMonitorRaw("main", 1, 0, 0, 2560, 1440)],
+            expected: [
+                {oldKey: "MAIN", newKey: "MAIN", reason: "key", area: 1996800, distance: 0}
+            ]
+        },
+        {
+            name: "primary change keeps both keys",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000, true),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000)],
+            newItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000, true)],
+            expected: [
+                {oldKey: "LEFT", newKey: "LEFT", reason: "key", area: 1000000, distance: 0},
+                {oldKey: "RIGHT", newKey: "RIGHT", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "duplicate names get their own ordinal",
+            oldItems: [QMonitorRaw("Monitor", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("MONITOR", 2, 1000, 0, 2000, 1000)],
+            newItems: [QMonitorRaw("monitor", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("Monitor", 2, 1000, 0, 2000, 1000)],
+            expected: [
+                {oldKey: "MONITOR#1", newKey: "MONITOR#1", reason: "key", area: 1000000, distance: 0},
+                {oldKey: "MONITOR#2", newKey: "MONITOR#2", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "blank name becomes DISPLAY#index",
+            oldItems: [QMonitorRaw("", 3, 0, 0, 1000, 1000)],
+            newItems: [QMonitorRaw("   ", 3, 0, 0, 1000, 1000)],
+            expected: [
+                {oldKey: "DISPLAY#3", newKey: "DISPLAY#3", reason: "key", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "largest overlap wins even when its centre is farther",
+            oldItems: [QMonitorRaw("a", 1, 0, 0, 1000, 1000)],
+            newItems: [QMonitorRaw("p", 1, 900, 0, 1100, 1000),
+                       QMonitorRaw("q", 2, -2000, -2000, 1100, 1100)],
+            expected: [
+                {oldKey: "A", newKey: "Q", reason: "overlap", area: 1000000, distance: 1805000}
+            ]
+        },
+        {
+            name: "no overlap takes the nearest centre",
+            oldItems: [QMonitorRaw("a", 1, 0, 0, 1000, 1000)],
+            newItems: [QMonitorRaw("p", 1, 3000, 0, 4000, 1000),
+                       QMonitorRaw("q", 2, 2000, 0, 3000, 1000)],
+            expected: [
+                {oldKey: "A", newKey: "Q", reason: "nearest", area: 0, distance: 4000000}
+            ]
+        },
+        {
+            name: "an empty new set matches nothing",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000)],
+            newItems: [],
+            expected: []
+        },
+        {
+            name: "one new display is never duplicated onto two old ones",
+            oldItems: [QMonitorRaw("left", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("right", 2, 1000, 0, 2000, 1000)],
+            newItems: [QMonitorRaw("only", 1, 0, 0, 1000, 1000, true)],
+            expected: [
+                {oldKey: "LEFT", newKey: "ONLY", reason: "overlap", area: 1000000, distance: 0}
+            ]
+        },
+        {
+            name: "an equal-distance nearest tie takes the primary flag",
+            oldItems: [QMonitorRaw("a", 1, 0, 0, 1000, 1000)],
+            newItems: [QMonitorRaw("p", 1, 5000, 0, 6000, 1000),
+                       QMonitorRaw("q", 2, -5000, 0, -4000, 1000, true)],
+            expected: [
+                {oldKey: "A", newKey: "Q", reason: "nearest", area: 0, distance: 25000000}
+            ]
+        },
+        {
+            name: "equal overlap areas take the smaller centre distance",
+            oldItems: [QMonitorRaw("a", 1, 0, 0, 1000, 1000)],
+            newItems: [QMonitorRaw("p", 1, 900, 0, 1400, 400),
+                       QMonitorRaw("q", 2, 900, 0, 1300, 400)],
+            expected: [
+                {oldKey: "A", newKey: "Q", reason: "overlap", area: 40000, distance: 450000}
+            ]
+        },
+        {
+            name: "an exact key beats a larger overlap",
+            oldItems: [QMonitorRaw("a", 1, 0, 0, 1000, 1000)],
+            newItems: [QMonitorRaw("b", 1, 0, 0, 1000, 1000),
+                       QMonitorRaw("a", 2, 2000, 0, 3000, 1000)],
+            expected: [
+                {oldKey: "A", newKey: "A", reason: "key", area: 0, distance: 0}
+            ]
+        },
+        {
+            name: "an equal-distance tie without a primary takes the lower index",
+            oldItems: [QMonitorRaw("a", 1, 0, 0, 1000, 1000)],
+            newItems: [QMonitorRaw("p", 5, 5000, 0, 6000, 1000),
+                       QMonitorRaw("q", 2, -5000, 0, -4000, 1000)],
+            expected: [
+                {oldKey: "A", newKey: "Q", reason: "nearest", area: 0, distance: 25000000}
+            ]
+        }
+    ]
+}
+
+; Runs every monitor-match vector through the builder and the matcher.
+; Returns {cases, failures, firstFailure}; firstFailure is "" on a clean run.
+QuakeMonitorMatchSelfTest()
+{
+    vectors := QuakeMonitorMatchVectors()
+    failures := 0
+    firstFailure := ""
+
+    for vec in vectors
+    {
+        oldDescs := QuakeBuildMonitorDescriptors(vec.oldItems)
+        newDescs := QuakeBuildMonitorDescriptors(vec.newItems)
+        actual := QuakeMatchMonitors(oldDescs, newDescs)
+        mismatch := QMonitorMatchMismatch(vec, actual)
+        if (mismatch != "")
+        {
+            failures += 1
+            if (firstFailure == "")
+                firstFailure := vec.name . ": " . mismatch
+        }
+    }
+
+    return {cases: vectors.Length, failures: failures, firstFailure: firstFailure}
+}
+
+; -------------------------------------------------------------
 ; Directional target (one chooser for focus and swap)
 ; -------------------------------------------------------------
 ; Picks the nearest pane centre in a direction from the active pane's centre.

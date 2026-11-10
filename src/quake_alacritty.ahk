@@ -72,6 +72,10 @@ global g_MonitorTileLayout     := Map()  ; monId (int) -> string ("bottom", "top
 global g_MonitorTwoPaneLayout  := Map()  ; monId (int) -> string ("side-by-side-visor", ...)
 global g_MonitorSinglePaneSide := Map()  ; monId (int) -> string ("", "left", "right")
 
+; Monitor fingerprints from the last descriptor probe (QM1). Diagnostics only;
+; QM3 owns reconciliation against this topology.
+global g_MonitorDescriptors   := []
+
 ; Reentrancy lock preventing watchdog from firing during active layout transitions
 global g_LayoutLock            := 0
 
@@ -856,6 +860,75 @@ GetMouseMonitor()
     }
 
     return MonitorGetPrimary()
+}
+
+; -------------------------------------------------------------
+; Monitor fingerprints (DEC-11) - descriptor probe
+; -------------------------------------------------------------
+; A descriptor is a display's identity (key) plus the metadata the matcher
+; needs. The probe reads the display name, bounds and primary flag through the
+; pure builder; DPI is best effort because the matcher only uses geometry. QM3
+; owns reconciliation, so nothing here makes a correctness decision yet.
+
+; Best-effort per-monitor DPI from the work-area centre. Returns the effective
+; DPI, or 0 when the probe is unavailable. Never throws: geometry is physical
+; pixels, so a missing DPI reading must not take the visor down. Logs one WARN.
+QuakeGetMonitorDpi(rect)
+{
+    static warned := false
+    try {
+        point := Buffer(8, 0)
+        NumPut("Int", (rect.left + rect.right) // 2, point, 0)
+        NumPut("Int", (rect.top + rect.bottom) // 2, point, 4)
+        hMon := DllCall("MonitorFromPoint", "Int64", NumGet(point, 0, "Int64"), "UInt", 2, "Ptr")
+        if (!hMon)
+            throw Error("MonitorFromPoint returned 0")
+        dpiX := 0
+        dpiY := 0
+        hres := DllCall("Shcore\GetDpiForMonitor", "Ptr", hMon, "Int", 0,
+                        "UInt*", &dpiX, "UInt*", &dpiY, "Int")
+        if (hres != 0 || dpiX <= 0)
+            throw Error("GetDpiForMonitor HRESULT " . hres)
+        return dpiX
+    } catch {
+        if (!warned)
+        {
+            warned := true
+            LogWrite("WARN", "dpi: per-monitor probe unavailable; geometry stays physical-pixel")
+        }
+        return 0
+    }
+}
+
+; Reads one descriptor per live display and caches them in g_MonitorDescriptors.
+; Returns the descriptor array (same shape as QuakeBuildMonitorDescriptors).
+GetMonitorDescriptors()
+{
+    global g_MonitorDescriptors
+    primaryIdx := MonitorGetPrimary()
+    rawItems := []
+    Loop MonitorGetCount() {
+        idx := A_Index
+        MonitorGet(idx, &mL, &mT, &mR, &mB)
+        name := ""
+        try name := MonitorGetName(idx)
+        dpi := QuakeGetMonitorDpi({left: mL, top: mT, right: mR, bottom: mB})
+        rawItems.Push({
+            name: name,
+            index: idx,
+            left: mL, top: mT, right: mR, bottom: mB,
+            primary: (primaryIdx == idx),
+            dpi: dpi
+        })
+    }
+    g_MonitorDescriptors := QuakeBuildMonitorDescriptors(rawItems)
+    return g_MonitorDescriptors
+}
+
+; Rebuilds the descriptor cache and returns the fresh array.
+RefreshMonitorDescriptors()
+{
+    return GetMonitorDescriptors()
 }
 
 ; -------------------------------------------------------------
@@ -2868,7 +2941,20 @@ RunSelfTest()
     if (dr.failures > 0)
         EmitSelfTest("direction_firstFailure", dr.firstFailure)
 
-    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0) ? 1 : 0
+    descs := GetMonitorDescriptors()
+    EmitSelfTest("monitor_count", descs.Length)
+    keys := []
+    for d in descs
+        keys.Push(d.key)
+    EmitSelfTest("monitor_keys", JoinArray(keys, ","))
+
+    mm := QuakeMonitorMatchSelfTest()
+    EmitSelfTest("monitor_match_cases", mm.cases)
+    EmitSelfTest("monitor_match_failures", mm.failures)
+    if (mm.failures > 0)
+        EmitSelfTest("monitor_match_firstFailure", mm.firstFailure)
+
+    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && descs.Length == MonitorGetCount()) ? 1 : 0
     EmitSelfTest("ok", ok)
 
     ExitApp(ok == 1 ? 0 : 1)
