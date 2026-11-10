@@ -7,6 +7,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+## Features
+### Major
+- **Pure geometry engine and golden vectors:** extracted tiling geometry into the shipped pure module `src/quake_layout.ahk`; `QuakeComputeLayout` is the only source of pane and divider rectangles and `TileAlacritty` computes a layout then moves windows and creates dividers. 34 literal golden vectors freeze the behaviour, including 5-pane, `gap: 0`, `gap: 10`, negative-origin, left/top taskbar and 125%/150% work-area cases.
+- **Fingerprint-keyed monitor workspaces and work-area reconciliation:** workspaces are keyed by a monitor fingerprint (display name from `MonitorGetName`), not an ordinal; bounds and DPI are metadata only, so a resolution or DPI change keeps the workspace on the same physical display. Work-area changes retile the visible workspace within about one second.
+
+### Minor
+- **One transition table:** `QuakeTransitionState` owns the pane-count transition rules shared by spawn, `Alt + W`/`Alt + F4` and the watchdog; a stacked split still preserves its column.
+- **One directional target:** `FocusDirection` and `SwapDirection` both call `QuakeChooseDirectionalTarget` (50 px threshold, 100 px tie window).
+- **Adaptive watchdog:** 100 ms around a spawn/close/display transition, 1 s when idle, with a bounded 1.5 s fast window; no `SetTimer(WatchdogCheck, 250)` remains.
+- **Per-pane close watcher:** each tracked pane registers a `WinWaitClose` watcher that rebalances immediately on close; the one-second poll remains as backstop.
+
+## Fixes
+### Major
+- _None_
+
+### Minor
+- A middle-monitor disconnect no longer renumbers later workspaces onto the wrong display.
+- Background visors keep focus: a pane exiting in a hidden/background visor re-tiles silently instead of stealing focus.
+- No timer-driven activation: the watchdog never activates a pane on a timer.
+
+## Window Management & Multi-Monitor
+- Fingerprint key (trimmed `MonitorGetName`, blank -> `DISPLAY#<index>`, duplicates -> `<name>#<index>`), compared case-insensitively with original case retained; bounds and DPI are metadata only.
+- Reconciliation order: exact key, then the unmatched new display with the largest intersection area, then the nearest centre; ties break by smaller centre distance, then the new display's primary flag, then lower ordinal. Each new display is used at most once; surplus old workspaces stay unmatched and two collapsing workspaces merge their window lists.
+- Covers 100%, 125% and 150% work-area cases, left/top taskbar, negative-origin and taskbar move; the ~1 s work-area guarantee (plus the 500 ms display debounce); a DPI-only change that leaves the physical work area unchanged needs no retile.
+
+## Styling & Appearance
+- _None_ (no visual change).
+
+## Configuration & Tooling
+- New shipped file `src/quake_layout.ahk` (pure geometry/monitor/transition/direction module), added to installer, uninstaller and release ZIP lists; release ZIP now has 15 files (3 root + 12 source).
+- CI matrix runs on `windows-2022` and `windows-2025` (fail-fast disabled); self-test gates on geometry/monitor/transition/direction case floors and zero failures.
+- No new config key, no new hotkey, no changed default; `CONFIG_SCHEMA` stays `1`; `src/VERSION` stays `0.14.0` until the release cut.
+
+---
+
 ## [0.14.0] - 2026-11-06
 
 ## Features

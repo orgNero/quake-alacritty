@@ -80,4 +80,11 @@ Interactive smoke checks and manual multi-monitor / UI verification procedures a
 
 ## Packaging Boundary
 
-The `tests/` directory is repository-only. Tests and test runners are never shipped in the release ZIP artifact.
+`quake_layout.ahk` is a shipped file and the release ZIP contains 15 files (3 root + 12 source). The `tests/` directory is repository-only: tests and test runners are never shipped in the release ZIP artifact.
+
+## Case floors (self-test)
+
+- geometry >= 30 cases
+- monitor-match >= 14 cases
+- transition >= 13 cases
+- direction >= 14 cases
