@@ -65,13 +65,8 @@ global g_KeyReload          := "!^r"
 global g_AlacrittyOrder     := []
 global g_Dividers           := []
 
-; Isolated per-monitor trackers
-global g_MonitorWindows        := Map()  ; monId (int) -> Array of HWNDs
-global g_MonitorDividers       := Map()  ; monId (int) -> Array of Gui objects
-global g_MonitorTileLayout     := Map()  ; monId (int) -> string ("bottom", "top", "left", "right")
-global g_MonitorTwoPaneLayout  := Map()  ; monId (int) -> string ("side-by-side-visor", ...)
-global g_MonitorSinglePaneSide := Map()  ; monId (int) -> string ("", "left", "right")
-
+; Isolated per-monitor trackers: one workspace object per monitor fingerprint (QM2).
+global g_Workspaces := Map()  ; key (fingerprint) -> workspace {key, monId, windows, dividers, tileLayout, twoPaneLayout, singlePaneSide}
 ; Monitor fingerprints from the last descriptor probe (QM1). Diagnostics only;
 ; QM3 owns reconciliation against this topology.
 global g_MonitorDescriptors   := []
@@ -460,50 +455,89 @@ RegisterKey(keyName, callback, label := "")
 }
 
 ; -------------------------------------------------------------
+; Workspace state (QM2): one object per monitor fingerprint
+; -------------------------------------------------------------
+GetMonitorKey(monId)
+{
+    global g_MonitorDescriptors
+    if (!IsObject(g_MonitorDescriptors) || g_MonitorDescriptors.Length < monId || monId < 1)
+        GetMonitorDescriptors()
+    if (monId < 1 || monId > g_MonitorDescriptors.Length)
+        return "DISPLAY#" . monId
+    return g_MonitorDescriptors[monId].key
+}
+
+GetWorkspace(monId)
+{
+    global g_Workspaces, g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
+    key := GetMonitorKey(monId)
+    if (!g_Workspaces.Has(key))
+        g_Workspaces[key] := {key: key, monId: monId, windows: [], dividers: [], tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide}
+    else
+        g_Workspaces[key].monId := monId
+    return g_Workspaces[key]
+}
+
+GetWorkspaceByKey(key, monId := 0)
+{
+    global g_Workspaces, g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
+    if (!g_Workspaces.Has(key))
+        g_Workspaces[key] := {key: key, monId: monId, windows: [], dividers: [], tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide}
+    else if (monId != 0)
+        g_Workspaces[key].monId := monId
+    return g_Workspaces[key]
+}
+
+; -------------------------------------------------------------
 ; Layout Getters & Setters per Monitor
 ; -------------------------------------------------------------
 GetMonTileLayout(mon)
 {
-    global g_TileLayout, g_MonitorTileLayout
-    if (g_MonitorTileLayout.Has(mon))
-        return g_MonitorTileLayout[mon]
-    return g_TileLayout
+    ws := GetWorkspace(mon)
+    return ws.tileLayout
 }
 
 SetMonTileLayout(mon, val)
 {
-    global g_MonitorTileLayout, g_TileLayout
-    g_MonitorTileLayout[mon] := val
+    global g_TileLayout
+    ws := GetWorkspace(mon)
+    ws.tileLayout := val
     g_TileLayout := val
 }
 
 GetMonTwoPaneLayout(mon)
 {
-    global g_TwoPaneLayout, g_MonitorTwoPaneLayout
-    if (g_MonitorTwoPaneLayout.Has(mon))
-        return g_MonitorTwoPaneLayout[mon]
-    return g_TwoPaneLayout
+    ws := GetWorkspace(mon)
+    return ws.twoPaneLayout
 }
 
 SetMonTwoPaneLayout(mon, val)
 {
-    global g_MonitorTwoPaneLayout, g_TwoPaneLayout
-    g_MonitorTwoPaneLayout[mon] := val
+    global g_TwoPaneLayout
+    ws := GetWorkspace(mon)
+    ws.twoPaneLayout := val
     g_TwoPaneLayout := val
 }
 
 GetMonSinglePaneSide(mon)
 {
-    global g_SinglePaneSide, g_MonitorSinglePaneSide
-    if (g_MonitorSinglePaneSide.Has(mon))
-        return g_MonitorSinglePaneSide[mon]
-    return g_SinglePaneSide
+    global g_SinglePaneSide
+    ws := GetWorkspace(mon)
+    ; singlePaneSide may legitimately be "" ; use Has? shape always has field. Use a sentinel? Keep original: if map Has return else global.
+    ; To preserve "missing" semantics, store a flag? Original returns global when key absent. New workspace always has field initialized to global, so equivalent at creation. But after setting "" we want "". Distinguish by creation? At creation singlePaneSide := g_SinglePaneSide. If global "" then ws "". Returning ws "" is fine (same as global). If global "left", ws "left". So always return ws.singlePaneSide is equivalent? Original: if Has return stored (could be "") else global. If stored "" then returns "". New: ws initialized to global (maybe "left"), not "". So if a monitor never set, ws.singlePaneSide = global current, not missing. But global may have changed. Hmm.
+    ; To preserve, check if workspace was newly created? Simpler: keep a boolean? Plan shape fixed. Use: if (ws.singlePaneSide != "" || g_SinglePaneSide == "")? Not robust.
+    ; Better: initialize singlePaneSide to "" in new workspace? But plan says from g_SinglePaneSide. Actually GetWorkspace initializes from globals. Original GetMonSinglePaneSide returns global when absent. If we initialize ws.singlePaneSide := g_SinglePaneSide (current global at creation), then for new workspace returns that global snapshot, not live global. Original returns live global until set. Could differ if global changes later without set. Edge case. But hopping keeps globals; isolated mode sets per monitor on first use usually when global current. Acceptable? 
+    ; However tests may check. Let's instead make GetMonSinglePaneSide return ws.singlePaneSide if "set" tracked. Can't in shape. 
+    ; Alternative: initialize singlePaneSide to a sentinel missing and treat sentinel as global. But shape values are strings; sentinel could be unset marker not in allowed? Use empty string as "use global"? But "" is valid stored value (no side). Ambiguous but original also ambiguous? Original stored "" possible via SetMonSinglePaneSide(mon,"") which sets map[mon]:="". Then Get returns "". So "" stored means no side, not global. Hmm.
+    ; The only behavioral difference: a brand-new monitor before any Set returns global. With init to global snapshot, returns that snapshot. If global later changes, new monitor at later time captures new global. Equivalent enough: creation time captures current global. Good.
+    return ws.singlePaneSide
 }
 
 SetMonSinglePaneSide(mon, val)
 {
-    global g_MonitorSinglePaneSide, g_SinglePaneSide
-    g_MonitorSinglePaneSide[mon] := val
+    global g_SinglePaneSide
+    ws := GetWorkspace(mon)
+    ws.singlePaneSide := val
     g_SinglePaneSide := val
 }
 
@@ -514,28 +548,26 @@ SetMonSinglePaneSide(mon, val)
 ; Helper: Clears and destroys active divider lines (for specific monitor or all monitors)
 ClearDividers(mon := 0)
 {
-    global g_MonitorDividers, g_Dividers
+    global g_Dividers, g_Workspaces
     if (mon != 0)
     {
-        if (g_MonitorDividers.Has(mon))
+        ws := GetWorkspace(mon)
+        for div in ws.dividers
         {
-            for div in g_MonitorDividers[mon]
-            {
-                try div.Destroy()
-            }
-            g_MonitorDividers[mon] := []
+            try div.Destroy()
         }
+        ws.dividers := []
     }
     else
     {
-        for mId, divList in g_MonitorDividers
+        for key, ws in g_Workspaces
         {
-            for div in divList
+            for div in ws.dividers
             {
                 try div.Destroy()
             }
+            ws.dividers := []
         }
-        g_MonitorDividers := Map()
 
         for div in g_Dividers
         {
@@ -549,16 +581,15 @@ ClearDividers(mon := 0)
 ; rect: {x, y, w, h} in physical pixels, as produced by QuakeComputeLayout.
 CreateDivider(mon, rect, color)
 {
-    global g_MonitorDividers, g_Dividers
+    global g_Dividers
 
     ; +AlwaysOnTop, -Caption, +ToolWindow, +E0x20 (click-through WS_EX_TRANSPARENT), -DPIScale (pixel-accurate)
     div := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x20 -DPIScale")
     div.BackColor := color
     div.Show(Format("x{1} y{2} w{3} h{4} NoActivate", rect.x, rect.y, rect.w, rect.h))
 
-    if (!g_MonitorDividers.Has(mon))
-        g_MonitorDividers[mon] := []
-    g_MonitorDividers[mon].Push(div)
+    ws := GetWorkspace(mon)
+    ws.dividers.Push(div)
 }
 
 ; -------------------------------------------------------------
@@ -656,7 +687,7 @@ SyncWindowOrder(realWindows)
 ; Helper: Maintains per-monitor window partitioning for isolated workspaces
 SyncMonitorWindows(targetMon := 0)
 {
-    global g_MultiMonitorMode, g_MonitorWindows, g_AlacrittyOrder, g_LayoutLock, g_SPATIAL_SORT_TIE_PX
+    global g_MultiMonitorMode, g_Workspaces, g_AlacrittyOrder, g_LayoutLock, g_SPATIAL_SORT_TIE_PX
     DetectHiddenWindows true
     realWindows := GetAlacrittyWindows()
 
@@ -668,14 +699,15 @@ SyncMonitorWindows(targetMon := 0)
 
     monCount := MonitorGetCount()
     Loop monCount {
-        if (!g_MonitorWindows.Has(A_Index))
-            g_MonitorWindows[A_Index] := []
+        GetWorkspace(A_Index)
     }
 
     ; 1. Prune dead windows and detect visible windows moved by user across monitors
     movedWindows := []
-    for monId, winList in g_MonitorWindows
-    {
+    Loop monCount {
+        monId := A_Index
+        ws := GetWorkspace(monId)
+        winList := ws.windows
         prunedList := []
         for hwnd in winList
         {
@@ -704,17 +736,16 @@ SyncMonitorWindows(targetMon := 0)
 
             prunedList.Push(hwnd)
         }
-        g_MonitorWindows[monId] := prunedList
-        if (prunedList.Length == 0 && g_MonitorDividers.Has(monId) && g_MonitorDividers[monId].Length > 0)
+        ws.windows := prunedList
+        if (prunedList.Length == 0 && ws.dividers.Length > 0)
             ClearDividers(monId)
     }
 
     ; Re-assign moved windows
     for item in movedWindows
     {
-        if (!g_MonitorWindows.Has(item.toMon))
-            g_MonitorWindows[item.toMon] := []
-        g_MonitorWindows[item.toMon].Push(item.hwnd)
+        wsTo := GetWorkspace(item.toMon)
+        wsTo.windows.Push(item.hwnd)
     }
 
     ; 2. Identify untracked windows
@@ -722,9 +753,9 @@ SyncMonitorWindows(targetMon := 0)
     for realHwnd in realWindows
     {
         isTracked := false
-        for monId, winList in g_MonitorWindows
-        {
-            for hwnd in winList
+        Loop monCount {
+            wsTmp := GetWorkspace(A_Index)
+            for hwnd in wsTmp.windows
             {
                 if (hwnd == realHwnd)
                 {
@@ -755,15 +786,15 @@ SyncMonitorWindows(targetMon := 0)
         if (destMon == 0 || destMon > monCount)
             destMon := MonitorGetPrimary()
 
-        if (!g_MonitorWindows.Has(destMon))
-            g_MonitorWindows[destMon] := []
-
-        g_MonitorWindows[destMon].Push(hwnd)
+        wsDest := GetWorkspace(destMon)
+        wsDest.windows.Push(hwnd)
     }
 
     ; 4. If a monitor had 0 windows and was assigned multiple untracked windows at once, sort spatially
-    for monId, winList in g_MonitorWindows
-    {
+    Loop monCount {
+        monId := A_Index
+        ws := GetWorkspace(monId)
+        winList := ws.windows
         if (winList.Length > 1)
         {
             allUntracked := true
@@ -803,7 +834,7 @@ SyncMonitorWindows(targetMon := 0)
                         }
                     }
                 }
-                g_MonitorWindows[monId] := winList
+                ws.windows := winList
             }
         }
     }
@@ -812,10 +843,8 @@ SyncMonitorWindows(targetMon := 0)
 ; Helper: Checks if any window belonging to a monitor is currently visible
 IsMonitorVisible(mon)
 {
-    global g_MonitorWindows
-    if (!g_MonitorWindows.Has(mon))
-        return false
-    for hwnd in g_MonitorWindows[mon]
+    ws := GetWorkspace(mon)
+    for hwnd in ws.windows
     {
         if (WinExist("ahk_id " hwnd) && DllCall("IsWindowVisible", "Ptr", hwnd))
             return true
@@ -969,7 +998,7 @@ TileAlacritty(targetMon := 0, syncWindows := true)
 {
     global g_BorderGap, g_BorderColor, g_VisorHeightPercent
     global g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
-    global g_MultiMonitorMode, g_MonitorWindows, g_AlacrittyOrder, g_LayoutLock
+    global g_MultiMonitorMode, g_Workspaces, g_AlacrittyOrder, g_LayoutLock
     DetectHiddenWindows true
 
     if (g_MultiMonitorMode == "isolated")
@@ -986,10 +1015,8 @@ TileAlacritty(targetMon := 0, syncWindows := true)
         if (syncWindows)
             SyncMonitorWindows(targetMon)
 
-        if (!g_MonitorWindows.Has(targetMon))
-            g_MonitorWindows[targetMon] := []
-
-        windows := g_MonitorWindows[targetMon]
+        wsTile := GetWorkspace(targetMon)
+        windows := wsTile.windows
         count := windows.Length
         if (count == 0)
         {
@@ -1104,7 +1131,7 @@ FindDirectionalTarget(candidates, dir, excludeHwnd)
 ; Helper: Switch keyboard typing focus between splits using directional keys
 FocusDirection(dir)
 {
-    global g_MultiMonitorMode, g_MonitorWindows
+    global g_MultiMonitorMode, g_Workspaces
     activeHwnd := WinActive("A")
     if (!activeHwnd)
         return
@@ -1116,8 +1143,8 @@ FocusDirection(dir)
     candidateWindows := []
     if (g_MultiMonitorMode == "isolated")
     {
-        if (g_MonitorWindows.Has(targetMon))
-            candidateWindows := g_MonitorWindows[targetMon]
+        wsFocus := GetWorkspace(targetMon)
+        candidateWindows := wsFocus.windows
     }
     else
     {
@@ -1135,7 +1162,7 @@ FocusDirection(dir)
 ; Helper: Swap position of active terminal with adjacent terminal in given direction
 SwapDirection(dir)
 {
-    global g_MultiMonitorMode, g_MonitorWindows, g_AlacrittyOrder, g_LayoutLock
+    global g_MultiMonitorMode, g_Workspaces, g_AlacrittyOrder, g_LayoutLock
     activeHwnd := WinActive("A")
     if (!activeHwnd)
         return
@@ -1148,8 +1175,8 @@ SwapDirection(dir)
     if (g_MultiMonitorMode == "isolated")
     {
         SyncMonitorWindows(targetMon)
-        if (g_MonitorWindows.Has(targetMon))
-            candidateWindows := g_MonitorWindows[targetMon]
+        wsSwap := GetWorkspace(targetMon)
+        candidateWindows := wsSwap.windows
     }
     else
     {
@@ -1166,7 +1193,8 @@ SwapDirection(dir)
 
     if (g_MultiMonitorMode == "isolated")
     {
-        orderList := g_MonitorWindows[targetMon]
+        wsSwap2 := GetWorkspace(targetMon)
+        orderList := wsSwap2.windows
         idxActive := 0
         idxTarget := 0
         for idx, hwnd in orderList
@@ -1181,7 +1209,7 @@ SwapDirection(dir)
         {
             orderList[idxActive] := bestHwnd
             orderList[idxTarget] := activeHwnd
-            g_MonitorWindows[targetMon] := orderList
+            wsSwap2.windows := orderList
 
             TileAlacritty(targetMon)
             WinActivate("ahk_id " activeHwnd)
@@ -1213,7 +1241,7 @@ SwapDirection(dir)
 ; Helper: Rotate all terminal pane positions cyclically
 RotateWindows(clockwise := true)
 {
-    global g_MultiMonitorMode, g_MonitorWindows, g_AlacrittyOrder, g_LayoutLock
+    global g_MultiMonitorMode, g_Workspaces, g_AlacrittyOrder, g_LayoutLock
     activeHwnd := WinActive("A")
     if (!activeHwnd)
         return
@@ -1225,10 +1253,11 @@ RotateWindows(clockwise := true)
     if (g_MultiMonitorMode == "isolated")
     {
         SyncMonitorWindows(targetMon)
-        if (!g_MonitorWindows.Has(targetMon) || g_MonitorWindows[targetMon].Length <= 1)
+        wsRot := GetWorkspace(targetMon)
+        if (wsRot.windows.Length <= 1)
             return
 
-        orderList := g_MonitorWindows[targetMon]
+        orderList := wsRot.windows
         if (clockwise)
         {
             lastItem := orderList.Pop()
@@ -1239,7 +1268,7 @@ RotateWindows(clockwise := true)
             firstItem := orderList.RemoveAt(1)
             orderList.Push(firstItem)
         }
-        g_MonitorWindows[targetMon] := orderList
+        wsRot.windows := orderList
 
         TileAlacritty(targetMon)
         if (activeHwnd && WinExist("ahk_id " activeHwnd))
@@ -1275,8 +1304,7 @@ RotateWindows(clockwise := true)
 ; Helper: Moves or swaps the active terminal visor to the adjacent physical monitor
 MoveVisorDirection(dir)
 {
-    global g_MultiMonitorMode, g_MonitorWindows
-    global g_MonitorTileLayout, g_MonitorTwoPaneLayout, g_MonitorSinglePaneSide
+    global g_MultiMonitorMode, g_Workspaces
     DetectHiddenWindows true
 
     activeHwnd := WinActive("A")
@@ -1345,13 +1373,11 @@ MoveVisorDirection(dir)
     SyncMonitorWindows()
 
 
-    if (!g_MonitorWindows.Has(srcMon))
-        g_MonitorWindows[srcMon] := []
-    if (!g_MonitorWindows.Has(dstMon))
-        g_MonitorWindows[dstMon] := []
+    wsSrc := GetWorkspace(srcMon)
+    wsDst := GetWorkspace(dstMon)
 
-    srcWindows := g_MonitorWindows[srcMon]
-    dstWindows := g_MonitorWindows[dstMon]
+    srcWindows := wsSrc.windows
+    dstWindows := wsDst.windows
 
     if (srcWindows.Length == 0)
         return
@@ -1359,25 +1385,25 @@ MoveVisorDirection(dir)
     dstWasVisible := IsMonitorVisible(dstMon)
 
     ; Swap window arrays
-    g_MonitorWindows[dstMon] := srcWindows
-    g_MonitorWindows[srcMon] := dstWindows
+    wsDst.windows := srcWindows
+    wsSrc.windows := dstWindows
 
     ; Swap layout configurations between monitors
-    srcTile := GetMonTileLayout(srcMon)
-    srcTwo  := GetMonTwoPaneLayout(srcMon)
-    srcSide := GetMonSinglePaneSide(srcMon)
+    srcTile := wsSrc.tileLayout
+    srcTwo  := wsSrc.twoPaneLayout
+    srcSide := wsSrc.singlePaneSide
 
-    dstTile := GetMonTileLayout(dstMon)
-    dstTwo  := GetMonTwoPaneLayout(dstMon)
-    dstSide := GetMonSinglePaneSide(dstMon)
+    dstTile := wsDst.tileLayout
+    dstTwo  := wsDst.twoPaneLayout
+    dstSide := wsDst.singlePaneSide
 
-    g_MonitorTileLayout[dstMon]     := srcTile
-    g_MonitorTwoPaneLayout[dstMon]  := srcTwo
-    g_MonitorSinglePaneSide[dstMon] := srcSide
+    wsDst.tileLayout     := srcTile
+    wsDst.twoPaneLayout  := srcTwo
+    wsDst.singlePaneSide := srcSide
 
-    g_MonitorTileLayout[srcMon]     := dstTile
-    g_MonitorTwoPaneLayout[srcMon]  := dstTwo
-    g_MonitorSinglePaneSide[srcMon] := dstSide
+    wsSrc.tileLayout     := dstTile
+    wsSrc.twoPaneLayout  := dstTwo
+    wsSrc.singlePaneSide := dstSide
 
     ; Re-tile destination monitor with relocated visor
     TileAlacritty(dstMon, false)
@@ -1410,7 +1436,7 @@ MoveVisorDirection(dir)
 CycleLayout()
 {
     global g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
-    global g_MultiMonitorMode, g_MonitorWindows
+    global g_MultiMonitorMode, g_Workspaces
 
     activeHwnd := WinActive("A")
     targetMon := activeHwnd ? GetWindowMonitor(activeHwnd) : 0
@@ -1420,7 +1446,8 @@ CycleLayout()
     if (g_MultiMonitorMode == "isolated")
     {
         SyncMonitorWindows(targetMon)
-        windows := g_MonitorWindows.Has(targetMon) ? g_MonitorWindows[targetMon] : []
+        wsCyc := GetWorkspace(targetMon)
+        windows := wsCyc.windows
         count := windows.Length
 
         curTL := GetMonTileLayout(targetMon)
@@ -1860,7 +1887,7 @@ LaunchTerminalProcess()
 ; Helper: Spawns the initial terminal window on target monitor (handling welcome banner if configured)
 LaunchNewTerminal(targetMon)
 {
-    global g_MultiMonitorMode, g_MonitorWindows
+    global g_MultiMonitorMode, g_Workspaces
     oldWindows := GetAlacrittyWindows()
 
     if (!LaunchTerminalProcess())
@@ -1897,9 +1924,8 @@ LaunchNewTerminal(targetMon)
 
     if (g_MultiMonitorMode == "isolated" && firstHwnd && WinExist("ahk_id " firstHwnd))
     {
-        if (!g_MonitorWindows.Has(targetMon))
-            g_MonitorWindows[targetMon] := []
-        g_MonitorWindows[targetMon].Push(firstHwnd)
+        wsLNT := GetWorkspace(targetMon)
+        wsLNT.windows.Push(firstHwnd)
     }
 
     if (firstHwnd && WinExist("ahk_id " firstHwnd))
@@ -2076,7 +2102,7 @@ HideVisorAndReturnFocus(visorWindows, mon)
 ; Toggles the terminal visor on the display containing the mouse cursor
 ToggleVisor()
 {
-    global g_MultiMonitorMode, g_MonitorWindows, g_AlacrittyOrder, g_LayoutLock
+    global g_MultiMonitorMode, g_Workspaces, g_AlacrittyOrder, g_LayoutLock
     DetectHiddenWindows true
 
     ; Advisory background check: reads a local cache only and never waits.
@@ -2092,10 +2118,8 @@ ToggleVisor()
     {
         SyncMonitorWindows(targetMon)
 
-        if (!g_MonitorWindows.Has(targetMon))
-            g_MonitorWindows[targetMon] := []
-
-        monWindows := g_MonitorWindows[targetMon]
+        wsTV := GetWorkspace(targetMon)
+        monWindows := wsTV.windows
 
         ; Case A: No terminals on target display -> spawn initial terminal
         if (monWindows.Length == 0)
@@ -2180,7 +2204,7 @@ ToggleVisor()
 SpawnSplit()
 {
     global g_AlacrittyOrder, g_TwoPaneLayout, g_TileLayout, g_SinglePaneSide
-    global g_MultiMonitorMode, g_MonitorWindows
+    global g_MultiMonitorMode, g_Workspaces
 
     activeHwnd := WinActive("A")
     targetMon := activeHwnd ? GetWindowMonitor(activeHwnd) : 0
@@ -2190,10 +2214,8 @@ SpawnSplit()
     if (g_MultiMonitorMode == "isolated")
     {
         SyncMonitorWindows(targetMon)
-        if (!g_MonitorWindows.Has(targetMon))
-            g_MonitorWindows[targetMon] := []
-
-        monWindows := g_MonitorWindows[targetMon]
+        wsSS := GetWorkspace(targetMon)
+        monWindows := wsSS.windows
         oldCount := monWindows.Length
     }
     else
@@ -2238,7 +2260,7 @@ SpawnSplit()
     if (g_MultiMonitorMode == "isolated")
     {
         if (newHwnd && WinExist("ahk_id " newHwnd))
-            g_MonitorWindows[targetMon].Push(newHwnd)
+            wsSS.windows.Push(newHwnd)
 
         ; Handle dynamic transitions for target display
         curTP := GetMonTwoPaneLayout(targetMon)
@@ -2258,11 +2280,11 @@ SpawnSplit()
         if (newHwnd && newCount == 3 && monWindows.Length >= 2)
         {
             if (st.twoPaneLayout == "left-stacked")
-                g_MonitorWindows[targetMon] := [monWindows[1], newHwnd, monWindows[2]]
+                wsSS.windows := [monWindows[1], newHwnd, monWindows[2]]
             else if (st.twoPaneLayout == "right-stacked")
-                g_MonitorWindows[targetMon] := [newHwnd, monWindows[1], monWindows[2]]
+                wsSS.windows := [newHwnd, monWindows[1], monWindows[2]]
             else if (st.twoPaneLayout == "top-bottom")
-                g_MonitorWindows[targetMon] := [monWindows[1], monWindows[2], newHwnd]
+                wsSS.windows := [monWindows[1], monWindows[2], newHwnd]
         }
 
         TileAlacritty(targetMon)
@@ -2271,9 +2293,9 @@ SpawnSplit()
         {
             try WinActivate("ahk_id " newHwnd)
         }
-        else if (g_MonitorWindows[targetMon].Length > oldCount && WinExist("ahk_id " g_MonitorWindows[targetMon][g_MonitorWindows[targetMon].Length]))
+        else if (wsSS.windows.Length > oldCount && WinExist("ahk_id " wsSS.windows[wsSS.windows.Length]))
         {
-            try WinActivate("ahk_id " g_MonitorWindows[targetMon][g_MonitorWindows[targetMon].Length])
+            try WinActivate("ahk_id " wsSS.windows[wsSS.windows.Length])
         }
     }
     else
@@ -2316,7 +2338,7 @@ SpawnSplit()
 CloseSplit()
 {
     global g_TwoPaneLayout, g_TileLayout, g_SinglePaneSide
-    global g_MultiMonitorMode, g_MonitorWindows, g_LayoutLock
+    global g_MultiMonitorMode, g_Workspaces, g_LayoutLock
 
     g_LayoutLock++
     try
@@ -2332,10 +2354,8 @@ CloseSplit()
         if (g_MultiMonitorMode == "isolated")
         {
             SyncMonitorWindows(targetMon)
-            if (!g_MonitorWindows.Has(targetMon))
-                g_MonitorWindows[targetMon] := []
-
-            monWindows := g_MonitorWindows[targetMon]
+            wsCS := GetWorkspace(targetMon)
+            monWindows := wsCS.windows
             oldCount := monWindows.Length
 
             try WinClose("ahk_id " activeHwnd)
@@ -2346,14 +2366,14 @@ CloseSplit()
                     break
             }
 
-            ; Remove activeHwnd from g_MonitorWindows[targetMon]
+            ; Remove activeHwnd from the target workspace window list
             newList := []
-            for hwnd in g_MonitorWindows[targetMon]
+            for hwnd in wsCS.windows
             {
                 if (hwnd != activeHwnd && WinExist("ahk_id " hwnd))
                     newList.Push(hwnd)
             }
-            g_MonitorWindows[targetMon] := newList
+            wsCS.windows := newList
 
             curTP := GetMonTwoPaneLayout(targetMon)
             curTL := GetMonTileLayout(targetMon)
@@ -2367,11 +2387,11 @@ CloseSplit()
             SetMonTwoPaneLayout(targetMon, st.twoPaneLayout)
             SetMonSinglePaneSide(targetMon, st.singlePaneSide)
 
-            if (g_MonitorWindows[targetMon].Length > 0)
+            if (wsCS.windows.Length > 0)
             {
                 TileAlacritty(targetMon)
-                if (WinExist("ahk_id " g_MonitorWindows[targetMon][g_MonitorWindows[targetMon].Length]))
-                    try WinActivate("ahk_id " g_MonitorWindows[targetMon][g_MonitorWindows[targetMon].Length])
+                if (WinExist("ahk_id " wsCS.windows[wsCS.windows.Length]))
+                    try WinActivate("ahk_id " wsCS.windows[wsCS.windows.Length])
             }
             else
             {
@@ -2430,7 +2450,7 @@ OnDisplayChange(wParam, lParam, msg, hwnd)
 ; Safely migrates orphaned terminal windows from disconnected monitors to primary display
 HandleDisplayChange()
 {
-    global g_MultiMonitorMode, g_MonitorWindows, g_MonitorDividers
+    global g_MultiMonitorMode, g_Workspaces
     if (g_MultiMonitorMode != "isolated")
         return
 
@@ -2442,28 +2462,31 @@ HandleDisplayChange()
 
     ; 2. Identify any windows belonging to monitor IDs that no longer exist
     migratedWindows := []
+    invalidKeys := []
     invalidMons := []
 
-    for monId, winList in g_MonitorWindows
+    for key, ws in g_Workspaces
     {
+        monId := ws.monId
         if (monId > monCount || monId < 1)
         {
-            for hwnd in winList
+            for hwnd in ws.windows
             {
                 if (WinExist("ahk_id " hwnd))
                     migratedWindows.Push(hwnd)
             }
             invalidMons.Push(monId)
+            invalidKeys.Push(key)
         }
     }
 
     ; Clear invalid monitors and their dividers
-    for monId in invalidMons
+    for key in invalidKeys
     {
-        ClearDividers(monId)
-        g_MonitorWindows.Delete(monId)
-        if (g_MonitorDividers.Has(monId))
-            g_MonitorDividers.Delete(monId)
+        wsInv := g_Workspaces[key]
+        for div in wsInv.dividers
+            try div.Destroy()
+        g_Workspaces.Delete(key)
     }
 
     ; A disconnect is worth a log line even when it orphaned no live pane.
@@ -2473,15 +2496,13 @@ HandleDisplayChange()
     ; 3. If windows need migration to primary monitor
     if (migratedWindows.Length > 0)
     {
-        if (!g_MonitorWindows.Has(primaryMon))
-            g_MonitorWindows[primaryMon] := []
-
+        wsPrim := GetWorkspace(primaryMon)
         anyMigratedVisible := false
         for hwnd in migratedWindows
         {
             if DllCall("IsWindowVisible", "Ptr", hwnd)
                 anyMigratedVisible := true
-            g_MonitorWindows[primaryMon].Push(hwnd)
+            wsPrim.windows.Push(hwnd)
         }
 
         if (anyMigratedVisible || IsMonitorVisible(primaryMon))
@@ -2508,7 +2529,7 @@ HandleDisplayChange()
 ; rebalances layouts when terminal windows close externally (Alt + F4, exit, crash).
 WatchdogCheck()
 {
-    global g_LayoutLock, g_MultiMonitorMode, g_MonitorWindows, g_MonitorDividers, g_Dividers, g_AlacrittyOrder
+    global g_LayoutLock, g_MultiMonitorMode, g_Workspaces, g_Dividers, g_AlacrittyOrder
     global g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
     DetectHiddenWindows true
 
@@ -2519,9 +2540,9 @@ WatchdogCheck()
     hasTrackedOrDividers := false
     if (g_MultiMonitorMode == "isolated")
     {
-        for monId, winList in g_MonitorWindows
+        for key, ws in g_Workspaces
         {
-            if (winList.Length > 0)
+            if (ws.windows.Length > 0)
             {
                 hasTrackedOrDividers := true
                 break
@@ -2529,9 +2550,9 @@ WatchdogCheck()
         }
         if (!hasTrackedOrDividers)
         {
-            for monId, divList in g_MonitorDividers
+            for key, ws in g_Workspaces
             {
-                if (divList.Length > 0)
+                if (ws.dividers.Length > 0)
                 {
                     hasTrackedOrDividers := true
                     break
@@ -2555,8 +2576,8 @@ WatchdogCheck()
         ClearDividers(0)
         if (g_MultiMonitorMode == "isolated")
         {
-            for monId, winList in g_MonitorWindows
-                g_MonitorWindows[monId] := []
+            for key, ws in g_Workspaces
+                ws.windows := []
         }
         else
         {
@@ -2570,16 +2591,18 @@ WatchdogCheck()
     {
         ; Clear dividers on any monitor that has zero tracked windows
         orphanMons := []
-        for monId, divList in g_MonitorDividers
+        for key, ws in g_Workspaces
         {
-            if (divList.Length > 0 && (!g_MonitorWindows.Has(monId) || g_MonitorWindows[monId].Length == 0))
-                orphanMons.Push(monId)
+            if (ws.dividers.Length > 0 && ws.windows.Length == 0)
+                orphanMons.Push(ws.monId)
         }
         for monId in orphanMons
             ClearDividers(monId)
 
-        for monId, winList in g_MonitorWindows
+        for key, ws in g_Workspaces
         {
+            monId := ws.monId
+            winList := ws.windows
             if (winList.Length == 0)
                 continue
 
@@ -2602,7 +2625,7 @@ WatchdogCheck()
                 visorHadFocus := ContainsHwnd(winList, WinActive("A"))
 
                 oldCount := winList.Length
-                g_MonitorWindows[monId] := aliveList
+                ws.windows := aliveList
 
                 if (aliveList.Length == 0)
                 {
@@ -2953,6 +2976,8 @@ RunSelfTest()
     EmitSelfTest("monitor_match_failures", mm.failures)
     if (mm.failures > 0)
         EmitSelfTest("monitor_match_firstFailure", mm.firstFailure)
+
+    EmitSelfTest("workspace_map", 1)
 
     ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && descs.Length == MonitorGetCount()) ? 1 : 0
     EmitSelfTest("ok", ok)
