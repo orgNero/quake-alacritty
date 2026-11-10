@@ -10,6 +10,8 @@ SetControlDelay -1
 InstallKeybdHook true, true
 A_MenuMaskKey := "vkE8"
 
+#Include quake_layout.ahk
+
 ; -------------------------------------------------------------
 ; Global Configuration & State
 ; -------------------------------------------------------------
@@ -3260,7 +3262,13 @@ RunSelfTest()
     EmitSelfTest("tileLayout", g_TileLayout)
     EmitSelfTest("twoPaneLayout", g_TwoPaneLayout)
 
-    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0) ? 1 : 0
+    geo := QuakeGeometrySelfTest()
+    EmitSelfTest("geometry_cases", geo.cases)
+    EmitSelfTest("geometry_failures", geo.failures)
+    if (geo.failures > 0)
+        EmitSelfTest("geometry_firstFailure", geo.firstFailure)
+
+    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0) ? 1 : 0
     EmitSelfTest("ok", ok)
 
     ExitApp(ok == 1 ? 0 : 1)

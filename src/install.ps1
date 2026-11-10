@@ -828,7 +828,7 @@ $destIni  = Join-Path $TargetDir "config.ini"
 $destTomlExisted = Test-Path $destToml
 $destIniExisted  = Test-Path $destIni
 
-$appFiles = @("quake_alacritty.ahk", "welcome.ps1", "uninstall.ps1", "quake_common.ps1", "update.ps1", "update-check.ps1", "VERSION", "CONFIG_SCHEMA")
+$appFiles = @("quake_alacritty.ahk", "quake_layout.ahk", "welcome.ps1", "uninstall.ps1", "quake_common.ps1", "update.ps1", "update-check.ps1", "VERSION", "CONFIG_SCHEMA")
 foreach ($file in $appFiles) {
     $source = Join-Path $SourceDir $file
     $destination = Join-Path $TargetDir $file

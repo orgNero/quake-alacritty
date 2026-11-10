@@ -76,6 +76,7 @@ jobs:
           )
           $sourceFiles = @(
             'quake_alacritty.ahk',
+            'quake_layout.ahk',
             'alacritty.toml',
             'config.ini',
             'welcome.ps1',

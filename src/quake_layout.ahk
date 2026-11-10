@@ -1,0 +1,787 @@
+#Requires AutoHotkey v2.0
+; -------------------------------------------------------------
+; Quake Layout - pure tiling geometry
+; -------------------------------------------------------------
+; This file is a shipped, pure module (DEC-10). It defines functions and
+; local constants only: no OS, GUI, file, environment or timer calls, and no
+; mutation of shared state. Every input arrives in the arguments; the only
+; output is a fresh object holding pane and divider rectangles.
+;
+; QuakeComputeLayout is the single source of pane and divider rectangles for
+; the tiler. Its arithmetic reproduces the pre-extraction TileAlacritty
+; behaviour exactly. The golden vectors below are literal, hand-transcribed
+; expectations; they are never produced by calling QuakeComputeLayout.
+
+; Returns a caller-supplied option, or a default when it is absent.
+QLayoutOpt(opts, name, default)
+{
+    if (IsObject(opts) && opts.HasProp(name))
+        return opts.%name%
+    return default
+}
+
+; Computes pane and divider rectangles for a work area.
+; workArea: {left, top, right, bottom} in physical pixels.
+; opts:     {gap, visorHeightPercent, tileLayout, twoPaneLayout, singlePaneSide}.
+; Returns:  {panes: Array<{x, y, w, h}>, dividers: Array<{x, y, w, h}>}.
+QuakeComputeLayout(workArea, paneCount, opts := "")
+{
+    left   := workArea.left
+    top    := workArea.top
+    right  := workArea.right
+    bottom := workArea.bottom
+
+    totalWidth  := right - left
+    totalHeight := bottom - top
+
+    gapSetting    := QLayoutOpt(opts, "gap", 0)
+    visorPercent  := QLayoutOpt(opts, "visorHeightPercent", 0.40)
+    tileLayout    := QLayoutOpt(opts, "tileLayout", "bottom")
+    twoPaneLayout := QLayoutOpt(opts, "twoPaneLayout", "side-by-side-visor")
+    singlePaneSide := QLayoutOpt(opts, "singlePaneSide", "")
+
+    ; One pane never leaves a seam.
+    gap := (paneCount > 1) ? gapSetting : 0
+
+    panes := []
+    dividers := []
+
+    if (paneCount <= 0)
+        return {panes: panes, dividers: dividers}
+
+    ; ---------------------------------------------------------
+    ; Case 1: exactly one pane
+    ; ---------------------------------------------------------
+    if (paneCount == 1)
+    {
+        if (singlePaneSide == "left")
+        {
+            thisW := Floor((totalWidth - gap) / 2)
+            panes.Push({x: left, y: top, w: thisW, h: totalHeight})
+        }
+        else if (singlePaneSide == "right")
+        {
+            thisW := Floor((totalWidth - gap) / 2)
+            currentX := left + totalWidth - thisW
+            panes.Push({x: currentX, y: top, w: thisW, h: totalHeight})
+        }
+        else
+        {
+            topHeight := Floor(totalHeight * visorPercent)
+            panes.Push({x: left, y: top, w: totalWidth, h: topHeight})
+        }
+        return {panes: panes, dividers: dividers}
+    }
+
+    ; ---------------------------------------------------------
+    ; Case 2: exactly two panes
+    ; ---------------------------------------------------------
+    if (paneCount == 2)
+    {
+        if (twoPaneLayout == "top-bottom" || twoPaneLayout == "horizontal-full" || twoPaneLayout == "horizontal")
+        {
+            availHeight := totalHeight - gap
+            h1 := Floor(availHeight / 2)
+            h2 := availHeight - h1
+
+            panes.Push({x: left, y: top, w: totalWidth, h: h1})
+            if (gap > 0)
+                dividers.Push({x: left, y: top + h1, w: totalWidth, h: gap})
+            panes.Push({x: left, y: top + h1 + gap, w: totalWidth, h: h2})
+        }
+        else if (twoPaneLayout == "left-stacked")
+        {
+            colW := Floor((totalWidth - gap) / 2)
+            availHeight := totalHeight - gap
+            h1 := Floor(availHeight / 2)
+            h2 := availHeight - h1
+
+            panes.Push({x: left, y: top, w: colW, h: h1})
+            if (gap > 0)
+                dividers.Push({x: left, y: top + h1, w: colW, h: gap})
+            panes.Push({x: left, y: top + h1 + gap, w: colW, h: h2})
+        }
+        else if (twoPaneLayout == "right-stacked")
+        {
+            colW := Floor((totalWidth - gap) / 2)
+            leftX := left + totalWidth - colW
+            availHeight := totalHeight - gap
+            h1 := Floor(availHeight / 2)
+            h2 := availHeight - h1
+
+            panes.Push({x: leftX, y: top, w: colW, h: h1})
+            if (gap > 0)
+                dividers.Push({x: leftX, y: top + h1, w: colW, h: gap})
+            panes.Push({x: leftX, y: top + h1 + gap, w: colW, h: h2})
+        }
+        else
+        {
+            paneHeight := (twoPaneLayout == "side-by-side-full") ? totalHeight : Floor(totalHeight * visorPercent)
+            availWidth := totalWidth - gap
+            col1W := Floor(availWidth / 2)
+            col2W := availWidth - col1W
+
+            panes.Push({x: left, y: top, w: col1W, h: paneHeight})
+            if (gap > 0)
+                dividers.Push({x: left + col1W, y: top, w: gap, h: paneHeight})
+            panes.Push({x: left + col1W + gap, y: top, w: col2W, h: paneHeight})
+        }
+        return {panes: panes, dividers: dividers}
+    }
+
+    ; ---------------------------------------------------------
+    ; Case 3: exactly three panes (four cardinal orientations)
+    ; ---------------------------------------------------------
+    if (paneCount == 3)
+    {
+        if (tileLayout == "top")
+        {
+            availHeight := totalHeight - gap
+            topHeight   := Floor(availHeight / 2)
+            botHeight   := availHeight - topHeight
+            botY        := top + topHeight + gap
+
+            availWidth  := totalWidth - gap
+            bot1W       := Floor(availWidth / 2)
+            bot2W       := availWidth - bot1W
+
+            panes.Push({x: left, y: top, w: totalWidth, h: topHeight})
+            if (gap > 0)
+                dividers.Push({x: left, y: top + topHeight, w: totalWidth, h: gap})
+            panes.Push({x: left, y: botY, w: bot1W, h: botHeight})
+            if (gap > 0)
+                dividers.Push({x: left + bot1W, y: botY, w: gap, h: botHeight})
+            panes.Push({x: left + bot1W + gap, y: botY, w: bot2W, h: botHeight})
+        }
+        else if (tileLayout == "left")
+        {
+            availWidth  := totalWidth - gap
+            masterWidth := Floor(availWidth / 2)
+            rightWidth  := availWidth - masterWidth
+            rightX      := left + masterWidth + gap
+
+            availHeight := totalHeight - gap
+            h1          := Floor(availHeight / 2)
+            h2          := availHeight - h1
+
+            panes.Push({x: left, y: top, w: masterWidth, h: totalHeight})
+            if (gap > 0)
+                dividers.Push({x: left + masterWidth, y: top, w: gap, h: totalHeight})
+            panes.Push({x: rightX, y: top, w: rightWidth, h: h1})
+            if (gap > 0)
+                dividers.Push({x: rightX, y: top + h1, w: rightWidth, h: gap})
+            panes.Push({x: rightX, y: top + h1 + gap, w: rightWidth, h: h2})
+        }
+        else if (tileLayout == "right")
+        {
+            availWidth  := totalWidth - gap
+            leftWidth   := Floor(availWidth / 2)
+            masterWidth := availWidth - leftWidth
+            rightX      := left + leftWidth + gap
+
+            availHeight := totalHeight - gap
+            h1          := Floor(availHeight / 2)
+            h2          := availHeight - h1
+
+            panes.Push({x: left, y: top, w: leftWidth, h: h1})
+            panes.Push({x: rightX, y: top, w: masterWidth, h: totalHeight})
+            panes.Push({x: left, y: top + h1 + gap, w: leftWidth, h: h2})
+            if (gap > 0)
+                dividers.Push({x: left, y: top + h1, w: leftWidth, h: gap})
+            if (gap > 0)
+                dividers.Push({x: left + leftWidth, y: top, w: gap, h: totalHeight})
+        }
+        else ; "bottom" (default)
+        {
+            availHeight := totalHeight - gap
+            topHeight   := Floor(availHeight / 2)
+            botHeight   := availHeight - topHeight
+            botY        := top + topHeight + gap
+
+            availWidth  := totalWidth - gap
+            top1W       := Floor(availWidth / 2)
+            top2W       := availWidth - top1W
+
+            panes.Push({x: left, y: top, w: top1W, h: topHeight})
+            if (gap > 0)
+                dividers.Push({x: left + top1W, y: top, w: gap, h: topHeight})
+            panes.Push({x: left + top1W + gap, y: top, w: top2W, h: topHeight})
+            if (gap > 0)
+                dividers.Push({x: left, y: top + topHeight, w: totalWidth, h: gap})
+            panes.Push({x: left, y: botY, w: totalWidth, h: botHeight})
+        }
+        return {panes: panes, dividers: dividers}
+    }
+
+    ; ---------------------------------------------------------
+    ; Case 4: four or more panes (two-row distribution)
+    ; ---------------------------------------------------------
+    topCount := Ceil(paneCount / 2)
+    botCount := paneCount - topCount
+
+    availHeight := totalHeight - gap
+    topHeight   := Floor(availHeight / 2)
+    botHeight   := availHeight - topHeight
+    botY        := top + topHeight + gap
+
+    topAvailWidth   := totalWidth - ((topCount - 1) * gap)
+    baseTopColWidth := Floor(topAvailWidth / topCount)
+    currentX := left
+    Loop topCount {
+        idx := A_Index
+        thisW := (idx == topCount) ? (left + totalWidth - currentX) : baseTopColWidth
+        panes.Push({x: currentX, y: top, w: thisW, h: topHeight})
+        currentX += thisW
+
+        if (idx < topCount && gap > 0)
+        {
+            dividers.Push({x: currentX, y: top, w: gap, h: topHeight})
+            currentX += gap
+        }
+    }
+
+    if (botCount > 0)
+    {
+        if (gap > 0)
+            dividers.Push({x: left, y: top + topHeight, w: totalWidth, h: gap})
+
+        botAvailWidth   := totalWidth - ((botCount - 1) * gap)
+        baseBotColWidth := Floor(botAvailWidth / botCount)
+        currentX := left
+        Loop botCount {
+            idx := A_Index
+            thisW := (idx == botCount) ? (left + totalWidth - currentX) : baseBotColWidth
+            panes.Push({x: currentX, y: botY, w: thisW, h: botHeight})
+            currentX += thisW
+
+            if (idx < botCount && gap > 0)
+            {
+                dividers.Push({x: currentX, y: botY, w: gap, h: botHeight})
+                currentX += gap
+            }
+        }
+    }
+
+    return {panes: panes, dividers: dividers}
+}
+
+; Compares one vector's literal expectation with a computed layout.
+; Returns "" on a match, or a short description of the first mismatch.
+QGeometryMismatch(vec, actual)
+{
+    if (actual.panes.Length != vec.panes.Length)
+        return "pane count " . actual.panes.Length . " != " . vec.panes.Length
+
+    for i, expected in vec.panes
+    {
+        got := actual.panes[i]
+        if (got.x != expected.x || got.y != expected.y || got.w != expected.w || got.h != expected.h)
+            return "pane " . i . " (" . got.x . "," . got.y . "," . got.w . "," . got.h . ") != (" . expected.x . "," . expected.y . "," . expected.w . "," . expected.h . ")"
+    }
+
+    if (actual.dividers.Length != vec.dividers.Length)
+        return "divider count " . actual.dividers.Length . " != " . vec.dividers.Length
+
+    for i, expected in vec.dividers
+    {
+        got := actual.dividers[i]
+        if (got.x != expected.x || got.y != expected.y || got.w != expected.w || got.h != expected.h)
+            return "divider " . i . " (" . got.x . "," . got.y . "," . got.w . "," . got.h . ") != (" . expected.x . "," . expected.y . "," . expected.w . "," . expected.h . ")"
+    }
+
+    return ""
+}
+
+; Literal golden vectors. Canonical work area is {0,0,1920,1040} with gap 2
+; and visorHeightPercent 0.40 unless a case states otherwise.
+QuakeGeometryVectors()
+{
+    return [
+        ; ---- the 13 fixed cases -------------------------------------------
+        {
+            name: "1 visor",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 1,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 1920, h: 416}
+            ],
+            dividers: []
+        },
+        {
+            name: "1 left",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 1,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: "left"},
+            panes: [
+                {x: 0, y: 0, w: 960, h: 1040}
+            ],
+            dividers: []
+        },
+        {
+            name: "1 right",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 1,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: "right"},
+            panes: [
+                {x: 960, y: 0, w: 960, h: 1040}
+            ],
+            dividers: []
+        },
+        {
+            name: "2 side-by-side-visor",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 416},
+                {x: 961, y: 0, w: 959, h: 416}
+            ],
+            dividers: [
+                {x: 959, y: 0, w: 2, h: 416}
+            ]
+        },
+        {
+            name: "2 side-by-side-full",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-full", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 1040},
+                {x: 961, y: 0, w: 959, h: 1040}
+            ],
+            dividers: [
+                {x: 959, y: 0, w: 2, h: 1040}
+            ]
+        },
+        {
+            name: "2 top-bottom",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "top-bottom", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 1920, h: 519},
+                {x: 0, y: 521, w: 1920, h: 519}
+            ],
+            dividers: [
+                {x: 0, y: 519, w: 1920, h: 2}
+            ]
+        },
+        {
+            name: "2 left-stacked",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "left-stacked", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 519},
+                {x: 0, y: 521, w: 959, h: 519}
+            ],
+            dividers: [
+                {x: 0, y: 519, w: 959, h: 2}
+            ]
+        },
+        {
+            name: "2 right-stacked",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "right-stacked", singlePaneSide: ""},
+            panes: [
+                {x: 961, y: 0, w: 959, h: 519},
+                {x: 961, y: 521, w: 959, h: 519}
+            ],
+            dividers: [
+                {x: 961, y: 519, w: 959, h: 2}
+            ]
+        },
+        {
+            name: "3 top",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 3,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "top", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 1920, h: 519},
+                {x: 0, y: 521, w: 959, h: 519},
+                {x: 961, y: 521, w: 959, h: 519}
+            ],
+            dividers: [
+                {x: 0, y: 519, w: 1920, h: 2},
+                {x: 959, y: 521, w: 2, h: 519}
+            ]
+        },
+        {
+            name: "3 bottom",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 3,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 519},
+                {x: 961, y: 0, w: 959, h: 519},
+                {x: 0, y: 521, w: 1920, h: 519}
+            ],
+            dividers: [
+                {x: 959, y: 0, w: 2, h: 519},
+                {x: 0, y: 519, w: 1920, h: 2}
+            ]
+        },
+        {
+            name: "3 left",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 3,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "left", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 1040},
+                {x: 961, y: 0, w: 959, h: 519},
+                {x: 961, y: 521, w: 959, h: 519}
+            ],
+            dividers: [
+                {x: 959, y: 0, w: 2, h: 1040},
+                {x: 961, y: 519, w: 959, h: 2}
+            ]
+        },
+        {
+            name: "3 right",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 3,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "right", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 519},
+                {x: 961, y: 0, w: 959, h: 1040},
+                {x: 0, y: 521, w: 959, h: 519}
+            ],
+            dividers: [
+                {x: 0, y: 519, w: 959, h: 2},
+                {x: 959, y: 0, w: 2, h: 1040}
+            ]
+        },
+        {
+            name: "4 quad",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 4,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 519},
+                {x: 961, y: 0, w: 959, h: 519},
+                {x: 0, y: 521, w: 959, h: 519},
+                {x: 961, y: 521, w: 959, h: 519}
+            ],
+            dividers: [
+                {x: 959, y: 0, w: 2, h: 519},
+                {x: 0, y: 519, w: 1920, h: 2},
+                {x: 959, y: 521, w: 2, h: 519}
+            ]
+        },
+
+        ; ---- five panes and the gap / taskbar / scaling cases -------------
+        {
+            name: "5 panes",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 5,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 638, h: 519},
+                {x: 640, y: 0, w: 638, h: 519},
+                {x: 1280, y: 0, w: 640, h: 519},
+                {x: 0, y: 521, w: 959, h: 519},
+                {x: 961, y: 521, w: 959, h: 519}
+            ],
+            dividers: [
+                {x: 638, y: 0, w: 2, h: 519},
+                {x: 1278, y: 0, w: 2, h: 519},
+                {x: 0, y: 519, w: 1920, h: 2},
+                {x: 959, y: 521, w: 2, h: 519}
+            ]
+        },
+        {
+            name: "2 side-by-side-full gap 0",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 0, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-full", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 960, h: 1040},
+                {x: 960, y: 0, w: 960, h: 1040}
+            ],
+            dividers: []
+        },
+        {
+            name: "3 bottom gap 0",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 3,
+            opts: {gap: 0, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 960, h: 520},
+                {x: 960, y: 0, w: 960, h: 520},
+                {x: 0, y: 520, w: 1920, h: 520}
+            ],
+            dividers: []
+        },
+        {
+            name: "4 quad gap 0",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 4,
+            opts: {gap: 0, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 960, h: 520},
+                {x: 960, y: 0, w: 960, h: 520},
+                {x: 0, y: 520, w: 960, h: 520},
+                {x: 960, y: 520, w: 960, h: 520}
+            ],
+            dividers: []
+        },
+        {
+            name: "2 side-by-side-full gap 10",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 10, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-full", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 955, h: 1040},
+                {x: 965, y: 0, w: 955, h: 1040}
+            ],
+            dividers: [
+                {x: 955, y: 0, w: 10, h: 1040}
+            ]
+        },
+        {
+            name: "2 side-by-side-full negative origin",
+            workArea: {left: -1920, top: 0, right: 0, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-full", singlePaneSide: ""},
+            panes: [
+                {x: -1920, y: 0, w: 959, h: 1040},
+                {x: -959, y: 0, w: 959, h: 1040}
+            ],
+            dividers: [
+                {x: -961, y: 0, w: 2, h: 1040}
+            ]
+        },
+        {
+            name: "2 side-by-side-visor left taskbar",
+            workArea: {left: 60, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 60, y: 0, w: 929, h: 416},
+                {x: 991, y: 0, w: 929, h: 416}
+            ],
+            dividers: [
+                {x: 989, y: 0, w: 2, h: 416}
+            ]
+        },
+        {
+            name: "2 top-bottom top taskbar",
+            workArea: {left: 0, top: 40, right: 1920, bottom: 1080},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "top-bottom", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 40, w: 1920, h: 519},
+                {x: 0, y: 561, w: 1920, h: 519}
+            ],
+            dividers: [
+                {x: 0, y: 559, w: 1920, h: 2}
+            ]
+        },
+        {
+            name: "2 side-by-side-visor 125 percent",
+            workArea: {left: 0, top: 0, right: 1536, bottom: 832},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 767, h: 332},
+                {x: 769, y: 0, w: 767, h: 332}
+            ],
+            dividers: [
+                {x: 767, y: 0, w: 2, h: 332}
+            ]
+        },
+        {
+            name: "2 side-by-side-visor 150 percent",
+            workArea: {left: 0, top: 0, right: 1280, bottom: 690},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 639, h: 276},
+                {x: 641, y: 0, w: 639, h: 276}
+            ],
+            dividers: [
+                {x: 639, y: 0, w: 2, h: 276}
+            ]
+        },
+
+        ; ---- six, seven and eight panes -----------------------------------
+        {
+            name: "6 panes",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 6,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 638, h: 519},
+                {x: 640, y: 0, w: 638, h: 519},
+                {x: 1280, y: 0, w: 640, h: 519},
+                {x: 0, y: 521, w: 638, h: 519},
+                {x: 640, y: 521, w: 638, h: 519},
+                {x: 1280, y: 521, w: 640, h: 519}
+            ],
+            dividers: [
+                {x: 638, y: 0, w: 2, h: 519},
+                {x: 1278, y: 0, w: 2, h: 519},
+                {x: 0, y: 519, w: 1920, h: 2},
+                {x: 638, y: 521, w: 2, h: 519},
+                {x: 1278, y: 521, w: 2, h: 519}
+            ]
+        },
+        {
+            name: "7 panes",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 7,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 478, h: 519},
+                {x: 480, y: 0, w: 478, h: 519},
+                {x: 960, y: 0, w: 478, h: 519},
+                {x: 1440, y: 0, w: 480, h: 519},
+                {x: 0, y: 521, w: 638, h: 519},
+                {x: 640, y: 521, w: 638, h: 519},
+                {x: 1280, y: 521, w: 640, h: 519}
+            ],
+            dividers: [
+                {x: 478, y: 0, w: 2, h: 519},
+                {x: 958, y: 0, w: 2, h: 519},
+                {x: 1438, y: 0, w: 2, h: 519},
+                {x: 0, y: 519, w: 1920, h: 2},
+                {x: 638, y: 521, w: 2, h: 519},
+                {x: 1278, y: 521, w: 2, h: 519}
+            ]
+        },
+        {
+            name: "8 panes",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 8,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 478, h: 519},
+                {x: 480, y: 0, w: 478, h: 519},
+                {x: 960, y: 0, w: 478, h: 519},
+                {x: 1440, y: 0, w: 480, h: 519},
+                {x: 0, y: 521, w: 478, h: 519},
+                {x: 480, y: 521, w: 478, h: 519},
+                {x: 960, y: 521, w: 478, h: 519},
+                {x: 1440, y: 521, w: 480, h: 519}
+            ],
+            dividers: [
+                {x: 478, y: 0, w: 2, h: 519},
+                {x: 958, y: 0, w: 2, h: 519},
+                {x: 1438, y: 0, w: 2, h: 519},
+                {x: 0, y: 519, w: 1920, h: 2},
+                {x: 478, y: 521, w: 2, h: 519},
+                {x: 958, y: 521, w: 2, h: 519},
+                {x: 1438, y: 521, w: 2, h: 519}
+            ]
+        },
+
+        ; ---- additional fixed cases ---------------------------------------
+        {
+            name: "1 visor 50 percent",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 1,
+            opts: {gap: 2, visorHeightPercent: 0.50, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 1920, h: 520}
+            ],
+            dividers: []
+        },
+        {
+            name: "1 left odd width",
+            workArea: {left: 0, top: 0, right: 1921, bottom: 1040},
+            paneCount: 1,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: "left"},
+            panes: [
+                {x: 0, y: 0, w: 960, h: 1040}
+            ],
+            dividers: []
+        },
+        {
+            name: "2 side-by-side-visor right taskbar",
+            workArea: {left: 0, top: 0, right: 1860, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 929, h: 416},
+                {x: 931, y: 0, w: 929, h: 416}
+            ],
+            dividers: [
+                {x: 929, y: 0, w: 2, h: 416}
+            ]
+        },
+        {
+            name: "2 top-bottom bottom taskbar",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1000},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "top-bottom", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 1920, h: 499},
+                {x: 0, y: 501, w: 1920, h: 499}
+            ],
+            dividers: [
+                {x: 0, y: 499, w: 1920, h: 2}
+            ]
+        },
+
+        ; ---- extra gap-0 parity cases -------------------------------------
+        {
+            name: "2 side-by-side-visor gap 0",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 0, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 960, h: 416},
+                {x: 960, y: 0, w: 960, h: 416}
+            ],
+            dividers: []
+        },
+        {
+            name: "3 top gap 0",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 3,
+            opts: {gap: 0, visorHeightPercent: 0.40, tileLayout: "top", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 1920, h: 520},
+                {x: 0, y: 520, w: 960, h: 520},
+                {x: 960, y: 520, w: 960, h: 520}
+            ],
+            dividers: []
+        },
+        {
+            name: "2 top-bottom gap 0",
+            workArea: {left: 0, top: 0, right: 1920, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 0, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "top-bottom", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 1920, h: 520},
+                {x: 0, y: 520, w: 1920, h: 520}
+            ],
+            dividers: []
+        }
+    ]
+}
+
+; Runs every golden vector through the engine.
+; Returns {cases, failures, firstFailure}; firstFailure is "" on a clean run.
+QuakeGeometrySelfTest()
+{
+    vectors := QuakeGeometryVectors()
+    failures := 0
+    firstFailure := ""
+
+    for vec in vectors
+    {
+        actual := QuakeComputeLayout(vec.workArea, vec.paneCount, vec.opts)
+        mismatch := QGeometryMismatch(vec, actual)
+        if (mismatch != "")
+        {
+            failures += 1
+            if (firstFailure == "")
+                firstFailure := vec.name . ": " . mismatch
+        }
+    }
+
+    return {cases: vectors.Length, failures: failures, firstFailure: firstFailure}
+}
