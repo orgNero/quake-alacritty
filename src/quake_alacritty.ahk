@@ -460,31 +460,51 @@ RegisterKey(keyName, callback, label := "")
 GetMonitorKey(monId)
 {
     global g_MonitorDescriptors
-    if (!IsObject(g_MonitorDescriptors) || g_MonitorDescriptors.Length < monId || monId < 1)
-        GetMonitorDescriptors()
-    if (monId < 1 || monId > g_MonitorDescriptors.Length)
+    ; Refresh the cache when it is absent or its length disagrees with the
+    ; live monitor count (a topology change may have invalidated it).
+    if (!IsObject(g_MonitorDescriptors) || g_MonitorDescriptors.Length != MonitorGetCount())
+        RefreshMonitorDescriptors()
+    if (monId <= 0 || monId > g_MonitorDescriptors.Length)
         return "DISPLAY#" . monId
     return g_MonitorDescriptors[monId].key
 }
 
 GetWorkspace(monId)
 {
-    global g_Workspaces, g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
+    global g_Workspaces, g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide, g_MonitorDescriptors
     key := GetMonitorKey(monId)
     if (!g_Workspaces.Has(key))
-        g_Workspaces[key] := {key: key, monId: monId, windows: [], dividers: [], tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide}
-    else
-        g_Workspaces[key].monId := monId
-    return g_Workspaces[key]
+        g_Workspaces[key] := {key: key, monId: monId, windows: [], dividers: [], tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide, bounds: {left: 0, top: 0, right: 0, bottom: 0}, dpi: 0, name: ""}
+    ws := g_Workspaces[key]
+    ws.monId := monId
+    ; Refresh metadata (bounds/DPI/name are never part of the key).
+    if (IsObject(g_MonitorDescriptors) && monId >= 1 && monId <= g_MonitorDescriptors.Length)
+    {
+        d := g_MonitorDescriptors[monId]
+        ws.bounds := {left: d.left, top: d.top, right: d.right, bottom: d.bottom}
+        ws.dpi := d.dpi
+        ws.name := d.name
+    }
+    return ws
 }
 
 GetWorkspaceByKey(key, monId := 0)
 {
-    global g_Workspaces, g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
+    global g_Workspaces, g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide, g_MonitorDescriptors
     if (!g_Workspaces.Has(key))
-        g_Workspaces[key] := {key: key, monId: monId, windows: [], dividers: [], tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide}
+        g_Workspaces[key] := {key: key, monId: monId, windows: [], dividers: [], tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide, bounds: {left: 0, top: 0, right: 0, bottom: 0}, dpi: 0, name: ""}
     else if (monId != 0)
-        g_Workspaces[key].monId := monId
+    {
+        ws := g_Workspaces[key]
+        ws.monId := monId
+        if (IsObject(g_MonitorDescriptors) && monId >= 1 && monId <= g_MonitorDescriptors.Length)
+        {
+            d := g_MonitorDescriptors[monId]
+            ws.bounds := {left: d.left, top: d.top, right: d.right, bottom: d.bottom}
+            ws.dpi := d.dpi
+            ws.name := d.name
+        }
+    }
     return g_Workspaces[key]
 }
 
@@ -704,9 +724,8 @@ SyncMonitorWindows(targetMon := 0)
 
     ; 1. Prune dead windows and detect visible windows moved by user across monitors
     movedWindows := []
-    Loop monCount {
-        monId := A_Index
-        ws := GetWorkspace(monId)
+    for key, ws in g_Workspaces
+    {
         winList := ws.windows
         prunedList := []
         for hwnd in winList
@@ -727,10 +746,14 @@ SyncMonitorWindows(targetMon := 0)
             if (DllCall("IsWindowVisible", "Ptr", hwnd))
             {
                 actualMon := GetWindowMonitor(hwnd)
-                if (actualMon != 0 && actualMon != monId && actualMon <= monCount)
+                if (actualMon != 0 && actualMon <= monCount)
                 {
-                    movedWindows.Push({ hwnd: hwnd, toMon: actualMon })
-                    continue
+                    actualKey := GetMonitorKey(actualMon)
+                    if (actualKey != ws.key)
+                    {
+                        movedWindows.Push({ hwnd: hwnd, toMon: actualMon })
+                        continue
+                    }
                 }
             }
 
@@ -738,7 +761,7 @@ SyncMonitorWindows(targetMon := 0)
         }
         ws.windows := prunedList
         if (prunedList.Length == 0 && ws.dividers.Length > 0)
-            ClearDividers(monId)
+            ClearDividers(ws.monId)
     }
 
     ; Re-assign moved windows
@@ -753,16 +776,18 @@ SyncMonitorWindows(targetMon := 0)
     for realHwnd in realWindows
     {
         isTracked := false
-        Loop monCount {
-            wsTmp := GetWorkspace(A_Index)
-            for hwnd in wsTmp.windows
+        for key, ws in g_Workspaces
+        {
+            for hwnd in ws.windows
             {
                 if (hwnd == realHwnd)
                 {
                     isTracked := true
-                    break 2
+                    break
                 }
             }
+            if (isTracked)
+                break
         }
         if (!isTracked)
             untracked.Push(realHwnd)
@@ -790,10 +815,10 @@ SyncMonitorWindows(targetMon := 0)
         wsDest.windows.Push(hwnd)
     }
 
-    ; 4. If a monitor had 0 windows and was assigned multiple untracked windows at once, sort spatially
-    Loop monCount {
-        monId := A_Index
-        ws := GetWorkspace(monId)
+    ; 4. Spatial-sort each workspace's window list (only when all were untracked)
+    for key, ws in g_Workspaces
+    {
+        monId := ws.monId
         winList := ws.windows
         if (winList.Length > 1)
         {
@@ -850,6 +875,12 @@ IsMonitorVisible(mon)
             return true
     }
     return false
+}
+
+; Helper: Resolves the workspace key for the monitor containing a given window.
+GetWindowWorkspaceKey(hwnd)
+{
+    return GetMonitorKey(GetWindowMonitor(hwnd))
 }
 
 ; Helper: Determines which monitor contains a given window
@@ -2447,77 +2478,91 @@ OnDisplayChange(wParam, lParam, msg, hwnd)
     SetTimer(HandleDisplayChange, -500)
 }
 
-; Safely migrates orphaned terminal windows from disconnected monitors to primary display
+; Identity is the display name from MonitorGetName (duplicates disambiguated by
+; ordinal); bounds/DPI are metadata and never part of the key; a resolution or
+; DPI change keeps the workspace; a missing key maps by overlap, then nearest,
+; then primary.
+; Safely reconciles workspaces by display fingerprint on a topology change.
 HandleDisplayChange()
 {
     global g_MultiMonitorMode, g_Workspaces
     if (g_MultiMonitorMode != "isolated")
         return
 
-    monCount := MonitorGetCount()
-    primaryMon := MonitorGetPrimary()
-
     ; 1. Sync live windows to purge any closed ones
     SyncMonitorWindows()
 
-    ; 2. Identify any windows belonging to monitor IDs that no longer exist
-    migratedWindows := []
-    invalidKeys := []
-    invalidMons := []
+    oldDescs := g_MonitorDescriptors
+    newDescs := RefreshMonitorDescriptors()
 
+    ; If no displays remain, clear dividers and leave the window lists for the
+    ; next sync; do not delete the panes.
+    if (newDescs.Length == 0)
+    {
+        ClearDividers(0)
+        return
+    }
+
+    matches := QuakeMatchMonitors(oldDescs, newDescs)
+
+    newMap := Map()
+    for m in matches
+    {
+        oldKey := m.oldKey
+        newKey := m.newKey
+        if (!g_Workspaces.Has(oldKey))
+            continue
+
+        oldWs := g_Workspaces[oldKey]
+
+        ; Find the new descriptor for metadata.
+        newDesc := 0
+        for d in newDescs
+        {
+            if (d.key == newKey)
+            {
+                newDesc := d
+                break
+            }
+        }
+
+        if (newMap.Has(newKey))
+        {
+            ; Two old displays collapsed onto one new display: merge window lists.
+            winner := newMap[newKey]
+            for hwnd in oldWs.windows
+                winner.windows.Push(hwnd)
+            ; Drop the loser's dividers.
+            for div in oldWs.dividers
+                try div.Destroy()
+            oldWs.dividers := []
+            LogWrite("INFO", "display: merged workspace " . oldKey . " into " . newKey)
+            continue
+        }
+
+        ; Move the workspace object to the new key; keep the object identity.
+        oldWs.key := newKey
+        if (newDesc)
+        {
+            oldWs.monId := newDesc.index
+            oldWs.bounds := {left: newDesc.left, top: newDesc.top, right: newDesc.right, bottom: newDesc.bottom}
+            oldWs.dpi := newDesc.dpi
+            oldWs.name := newDesc.name
+        }
+        newMap[newKey] := oldWs
+
+        LogWrite("INFO", "display: " . oldKey . " -> " . newKey . " (" . m.reason . ", area=" . m.area . ", distance=" . m.distance . ")")
+    }
+
+    ; Destroy old seam GUIs before swapping the map.
+    ClearDividers(0)
+    g_Workspaces := newMap
+
+    ; Retile every visible workspace; never activate a pane.
     for key, ws in g_Workspaces
     {
-        monId := ws.monId
-        if (monId > monCount || monId < 1)
-        {
-            for hwnd in ws.windows
-            {
-                if (WinExist("ahk_id " hwnd))
-                    migratedWindows.Push(hwnd)
-            }
-            invalidMons.Push(monId)
-            invalidKeys.Push(key)
-        }
-    }
-
-    ; Clear invalid monitors and their dividers
-    for key in invalidKeys
-    {
-        wsInv := g_Workspaces[key]
-        for div in wsInv.dividers
-            try div.Destroy()
-        g_Workspaces.Delete(key)
-    }
-
-    ; A disconnect is worth a log line even when it orphaned no live pane.
-    if (invalidMons.Length > 0)
-        LogWrite("WARN", "display: monitor(s) " . JoinArray(invalidMons, ",") . " disappeared; migrating " . migratedWindows.Length . " pane(s) to monitor " . primaryMon)
-
-    ; 3. If windows need migration to primary monitor
-    if (migratedWindows.Length > 0)
-    {
-        wsPrim := GetWorkspace(primaryMon)
-        anyMigratedVisible := false
-        for hwnd in migratedWindows
-        {
-            if DllCall("IsWindowVisible", "Ptr", hwnd)
-                anyMigratedVisible := true
-            wsPrim.windows.Push(hwnd)
-        }
-
-        if (anyMigratedVisible || IsMonitorVisible(primaryMon))
-        {
-            TileAlacritty(primaryMon)
-        }
-    }
-
-    ; 4. Check if existing valid monitors' work areas shifted and retile any visible monitors
-    Loop monCount {
-        monId := A_Index
-        if (IsMonitorVisible(monId))
-        {
-            TileAlacritty(monId)
-        }
+        if (IsMonitorVisible(ws.monId))
+            TileAlacritty(ws.monId)
     }
 }
 
