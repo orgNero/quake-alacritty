@@ -71,6 +71,24 @@ global g_Workspaces := Map()  ; key (fingerprint) -> workspace {key, monId, wind
 ; QM3 owns reconciliation against this topology.
 global g_MonitorDescriptors   := []
 
+; Adaptive watchdog + work-area reconciliation constants (QM4). 100 ms reacts to
+; a close without burning CPU; 1 s is the idle budget. 1.5 s bounds the fast
+; window. 500 ms lets the display subsystem settle after a topology change.
+; Work-area and spawn/close polls are named so no magic numbers remain.
+global g_WATCHDOG_IDLE_MS        := 1000
+global g_WATCHDOG_FAST_MS        := 100
+global g_WATCHDOG_FAST_WINDOW_MS := 1500
+global g_DISPLAY_DEBOUNCE_MS     := 500
+global g_WORKAREA_CHECK_MS       := 1000
+global g_SPAWN_POLL_MS           := 15
+global g_SPAWN_POLL_TRIES        := 50
+global g_CLOSE_POLL_MS           := 10
+global g_CLOSE_POLL_TRIES        := 20
+global g_WatchdogFastUntil       := 0
+global g_NextWorkAreaCheck       := 0
+global g_WatchdogInterval        := 0
+global g_Reconciling             := false
+
 ; Reentrancy lock preventing watchdog from firing during active layout transitions
 global g_LayoutLock            := 0
 
@@ -1304,6 +1322,7 @@ RotateWindows(clockwise := true)
         TileAlacritty(targetMon)
         if (activeHwnd && WinExist("ahk_id " activeHwnd))
             WinActivate("ahk_id " activeHwnd)
+        ArmWatchdogFast()
     }
     else
     {
@@ -1329,6 +1348,7 @@ RotateWindows(clockwise := true)
         TileAlacritty(targetMon)
         if (activeHwnd && WinExist("ahk_id " activeHwnd))
             WinActivate("ahk_id " activeHwnd)
+        ArmWatchdogFast()
     }
 }
 
@@ -1461,6 +1481,7 @@ MoveVisorDirection(dir)
     ; Restore typing focus to the active window on destination display
     if (WinExist("ahk_id " activeHwnd))
         WinActivate("ahk_id " activeHwnd)
+    ArmWatchdogFast()
 }
 
 ; Helper: Cycles multi-pane terminal layouts live without editing config.ini
@@ -1528,6 +1549,7 @@ CycleLayout()
         TileAlacritty(targetMon)
         if (activeHwnd && WinExist("ahk_id " activeHwnd))
             WinActivate("ahk_id " activeHwnd)
+        ArmWatchdogFast()
     }
     else
     {
@@ -1573,6 +1595,7 @@ CycleLayout()
         TileAlacritty(targetMon)
         if (activeHwnd && WinExist("ahk_id " activeHwnd))
             WinActivate("ahk_id " activeHwnd)
+        ArmWatchdogFast()
     }
 }
 
@@ -2156,6 +2179,7 @@ ToggleVisor()
         if (monWindows.Length == 0)
         {
             LaunchNewTerminal(targetMon)
+            ArmWatchdogFast()
             return
         }
 
@@ -2174,6 +2198,7 @@ ToggleVisor()
         {
             ; Hide all terminals on this display and hand focus back
             HideVisorAndReturnFocus(monWindows, targetMon)
+            ArmWatchdogFast()
         }
         else
         {
@@ -2181,6 +2206,7 @@ ToggleVisor()
             TileAlacritty(targetMon)
             if (monWindows.Length > 0 && WinExist("ahk_id " monWindows[1]))
                 try WinActivate("ahk_id " monWindows[1])
+            ArmWatchdogFast()
         }
         return
     }
@@ -2192,6 +2218,7 @@ ToggleVisor()
     if (windows.Length == 0)
     {
         LaunchNewTerminal(targetMon)
+        ArmWatchdogFast()
         return
     }
 
@@ -2216,11 +2243,13 @@ ToggleVisor()
             TileAlacritty(targetMon)
             if (windows.Length > 0 && WinExist("ahk_id " windows[1]))
                 try WinActivate("ahk_id " windows[1])
+            ArmWatchdogFast()
             return
         }
 
         ; If already showing on the mouse monitor -> hide all and return focus
         HideVisorAndReturnFocus(windows, 0)
+        ArmWatchdogFast()
     }
     else
     {
@@ -2228,6 +2257,7 @@ ToggleVisor()
         TileAlacritty(targetMon)
         if (windows.Length > 0 && WinExist("ahk_id " windows[1]))
             try WinActivate("ahk_id " windows[1])
+        ArmWatchdogFast()
     }
 }
 
@@ -2259,10 +2289,12 @@ SpawnSplit()
     if (!LaunchTerminalProcess())
         return
 
+    ArmWatchdogFast()
+
     newHwnd := 0
     ; Adaptive polling: tile immediately once new window appears (up to 750ms max)
-    Loop 50 {
-        Sleep 15
+    Loop g_SPAWN_POLL_TRIES {
+        Sleep g_SPAWN_POLL_MS
         allNow := GetAlacrittyWindows()
         if (allNow.Length > allBefore.Length)
         {
@@ -2372,6 +2404,7 @@ CloseSplit()
     global g_MultiMonitorMode, g_Workspaces, g_LayoutLock
 
     g_LayoutLock++
+    ArmWatchdogFast()
     try
     {
         activeHwnd := WinActive("A")
@@ -2391,8 +2424,8 @@ CloseSplit()
 
             try WinClose("ahk_id " activeHwnd)
             ; Adaptive polling: re-tile immediately once window closes (up to 200ms max)
-            Loop 20 {
-                Sleep 10
+            Loop g_CLOSE_POLL_TRIES {
+                Sleep g_CLOSE_POLL_MS
                 if (!WinExist("ahk_id " activeHwnd))
                     break
             }
@@ -2435,8 +2468,8 @@ CloseSplit()
             oldCount := oldWindows.Length
 
             try WinClose("ahk_id " activeHwnd)
-            Loop 20 {
-                Sleep 10
+            Loop g_CLOSE_POLL_TRIES {
+                Sleep g_CLOSE_POLL_MS
                 if (!WinExist("ahk_id " activeHwnd))
                     break
             }
@@ -2474,8 +2507,9 @@ CloseSplit()
 ; Handler for WM_DISPLAYCHANGE (0x007E)
 OnDisplayChange(wParam, lParam, msg, hwnd)
 {
-    ; Debounce by 500ms to allow Windows display subsystem to fully stabilize
-    SetTimer(HandleDisplayChange, -500)
+    ArmWatchdogFast()
+    ; Debounce by g_DISPLAY_DEBOUNCE_MS to allow Windows display subsystem to fully stabilize
+    SetTimer(HandleDisplayChange, -g_DISPLAY_DEBOUNCE_MS)
 }
 
 ; Identity is the display name from MonitorGetName (duplicates disambiguated by
@@ -2570,16 +2604,89 @@ HandleDisplayChange()
 ; Watchdog: Spontaneous Window Closure & Orphan Outline Cleanup
 ; -------------------------------------------------------------
 
+; Arms the fast watchdog window around a transition. Called at every state
+; change site so a close/spawn/display change is noticed within ~100 ms
+; instead of waiting for the idle tick.
+ArmWatchdogFast()
+{
+    global g_WatchdogFastUntil
+    g_WatchdogFastUntil := A_TickCount + g_WATCHDOG_FAST_WINDOW_MS
+    ApplyWatchdogInterval()
+}
+
+; Switches the timer between fast and idle based on g_WatchdogFastUntil, but only
+; when the interval actually changes, so the timer is not reset every tick.
+ApplyWatchdogInterval()
+{
+    global g_WatchdogFastUntil, g_WatchdogInterval
+    if (A_TickCount < g_WatchdogFastUntil)
+        newInterval := g_WATCHDOG_FAST_MS
+    else
+        newInterval := g_WATCHDOG_IDLE_MS
+    if (g_WatchdogInterval != newInterval)
+    {
+        g_WatchdogInterval := newInterval
+        SetTimer(WatchdogCheck, newInterval)
+    }
+}
+
+; Reconciles cached work areas for visible workspaces. A work-area change retiles
+; once; a DPI change that leaves the work area unchanged only updates diagnostics.
+; Geometry is physical-pixel. A work-area change is reconciled within one idle
+; tick (1 s) plus the 500 ms display debounce. A DPI change that leaves the work
+; area unchanged only updates diagnostics; it does not retile.
+ReconcileWorkAreas()
+{
+    global g_Reconciling, g_Workspaces
+    if (g_Reconciling)
+        return
+    g_Reconciling := true
+    try {
+        for key, ws in g_Workspaces
+        {
+            if (!IsMonitorVisible(ws.monId))
+                continue
+            MonitorGetWorkArea(ws.monId, &l, &t, &r, &b)
+            boundsChanged := (l != ws.bounds.left || t != ws.bounds.top || r != ws.bounds.right || b != ws.bounds.bottom)
+            if (boundsChanged)
+            {
+                ws.bounds := {left: l, top: t, right: r, bottom: b}
+                LogWrite("INFO", "workarea: " . key . " -> (" . l . "," . t . "," . r . "," . b . ")")
+                TileAlacritty(ws.monId)
+            }
+            dpi := QuakeGetMonitorDpi({left: l, top: t, right: r, bottom: b})
+            if (dpi != 0 && dpi != ws.dpi)
+            {
+                ws.dpi := dpi
+                LogWrite("INFO", "dpi: " . key . " -> " . dpi)
+            }
+        }
+    } finally {
+        g_Reconciling := false
+    }
+}
+
 ; Background watchdog: Periodically cleans up orphan outline dividers and
 ; rebalances layouts when terminal windows close externally (Alt + F4, exit, crash).
 WatchdogCheck()
 {
     global g_LayoutLock, g_MultiMonitorMode, g_Workspaces, g_Dividers, g_AlacrittyOrder
     global g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
+    global g_NextWorkAreaCheck, g_Reconciling
     DetectHiddenWindows true
+
+    ; Restore the idle timer once the fast window expires; never resets it per tick.
+    ApplyWatchdogInterval()
 
     if (g_LayoutLock > 0)
         return
+
+    ; Low-frequency work-area / DPI reconciliation pass.
+    if (A_TickCount >= g_NextWorkAreaCheck)
+    {
+        g_NextWorkAreaCheck := A_TickCount + g_WORKAREA_CHECK_MS
+        ReconcileWorkAreas()
+    }
 
     ; Fast check: are any windows or dividers currently tracked?
     hasTrackedOrDividers := false
@@ -2973,6 +3080,7 @@ EmitSelfTest(key, value)
 RunSelfTest()
 {
     global g_AppVersion, g_ConfigFile, g_BindingFailures, g_ConfigWarnings, g_TileLayout, g_TwoPaneLayout
+    global g_WATCHDOG_IDLE_MS, g_WATCHDOG_FAST_MS, g_WORKAREA_CHECK_MS
 
     LoadConfig()
     ReadAppVersion()
@@ -3021,6 +3129,10 @@ RunSelfTest()
     EmitSelfTest("monitor_match_failures", mm.failures)
     if (mm.failures > 0)
         EmitSelfTest("monitor_match_firstFailure", mm.firstFailure)
+
+    EmitSelfTest("watchdog_idle_ms", g_WATCHDOG_IDLE_MS)
+    EmitSelfTest("watchdog_fast_ms", g_WATCHDOG_FAST_MS)
+    EmitSelfTest("workarea_check_ms", g_WORKAREA_CHECK_MS)
 
     EmitSelfTest("workspace_map", 1)
 
@@ -3154,6 +3266,7 @@ else
         TileAlacritty()
 }
 
-; Start background watchdog timer (every 250ms) to clean up orphan outlines
+; Start background watchdog timer (adaptive fast/idle) to clean up orphan outlines
 ; and rebalance layouts when terminal windows close externally (Alt + F4, exit, crash)
-SetTimer(WatchdogCheck, 250)
+SetTimer(WatchdogCheck, g_WATCHDOG_IDLE_MS)
+g_WatchdogInterval := g_WATCHDOG_IDLE_MS
