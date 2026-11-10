@@ -785,3 +785,259 @@ QuakeGeometrySelfTest()
 
     return {cases: vectors.Length, failures: failures, firstFailure: firstFailure}
 }
+
+; -------------------------------------------------------------
+; Pane-count transitions (one table for spawn, close and watchdog)
+; -------------------------------------------------------------
+; The layout modes 1 <-> 2 <-> 3 are the same rules everywhere: a visor that
+; splits keeps its stacking side, a 3-pane layout remembers which two-pane
+; layout it came from, and 4+ panes keep the modes they had. Pane *order* is
+; the caller's business; this function returns modes only.
+
+; Returns a new state for a pane-count change. The input object is never
+; mutated. state: {tileLayout, twoPaneLayout, singlePaneSide}.
+QuakeTransitionState(state, oldCount, newCount)
+{
+    out := {
+        tileLayout: state.tileLayout,
+        twoPaneLayout: state.twoPaneLayout,
+        singlePaneSide: state.singlePaneSide
+    }
+
+    if (newCount == 2 && oldCount == 1)
+    {
+        ; Visor -> split: a side-docked visor becomes a stack on that side.
+        if (state.singlePaneSide == "left")
+        {
+            out.twoPaneLayout := "left-stacked"
+            out.singlePaneSide := ""
+        }
+        else if (state.singlePaneSide == "right")
+        {
+            out.twoPaneLayout := "right-stacked"
+            out.singlePaneSide := ""
+        }
+    }
+    else if (newCount == 3 && oldCount == 2)
+    {
+        ; Two panes -> three: orient the master opposite the stack.
+        if (state.twoPaneLayout == "left-stacked")
+            out.tileLayout := "right"
+        else if (state.twoPaneLayout == "right-stacked")
+            out.tileLayout := "left"
+        else if (state.twoPaneLayout == "top-bottom")
+            out.tileLayout := "top"
+    }
+    else if (newCount == 1 && oldCount == 2)
+    {
+        ; Two panes -> visor: remember the side the stack collapsed from.
+        if (state.twoPaneLayout == "left-stacked")
+            out.singlePaneSide := "left"
+        else if (state.twoPaneLayout == "right-stacked")
+            out.singlePaneSide := "right"
+        else
+            out.singlePaneSide := ""
+    }
+    else if (newCount == 2 && oldCount == 3)
+    {
+        ; Three panes -> two: turn the master back into a stack.
+        if (state.tileLayout == "right")
+            out.twoPaneLayout := "left-stacked"
+        else if (state.tileLayout == "left")
+            out.twoPaneLayout := "right-stacked"
+        else if (state.tileLayout == "top" || state.tileLayout == "bottom")
+            out.twoPaneLayout := "top-bottom"
+    }
+
+    return out
+}
+
+; Compares one transition vector's literal expectation with the result.
+; before is a snapshot of the input state, used to prove non-mutation.
+; Returns "" on a match, or a short description of the first mismatch.
+QTransitionMismatch(vec, actual, before)
+{
+    if (actual.tileLayout != vec.expected.tileLayout)
+        return "tileLayout " . actual.tileLayout . " != " . vec.expected.tileLayout
+    if (actual.twoPaneLayout != vec.expected.twoPaneLayout)
+        return "twoPaneLayout " . actual.twoPaneLayout . " != " . vec.expected.twoPaneLayout
+    if (actual.singlePaneSide != vec.expected.singlePaneSide)
+        return "singlePaneSide " . actual.singlePaneSide . " != " . vec.expected.singlePaneSide
+    if (vec.state.tileLayout != before.tileLayout
+        || vec.state.twoPaneLayout != before.twoPaneLayout
+        || vec.state.singlePaneSide != before.singlePaneSide)
+        return "input state was mutated"
+    return ""
+}
+
+; Literal transition vectors: one per branch of every rule, plus the
+; unchanged cases (1->1, 2->2, 3->3, 4->3, 3->4). Expectations are written
+; out by hand and are never produced by calling QuakeTransitionState.
+QuakeTransitionVectors()
+{
+    return [
+        ; ---- 1 -> 2: a side-docked visor becomes a stack on that side ------
+        {
+            name: "1->2 from left",
+            state: {tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: "left"},
+            oldCount: 1, newCount: 2,
+            expected: {tileLayout: "bottom", twoPaneLayout: "left-stacked", singlePaneSide: ""}
+        },
+        {
+            name: "1->2 from right",
+            state: {tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: "right"},
+            oldCount: 1, newCount: 2,
+            expected: {tileLayout: "bottom", twoPaneLayout: "right-stacked", singlePaneSide: ""}
+        },
+        {
+            name: "1->2 from visor",
+            state: {tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            oldCount: 1, newCount: 2,
+            expected: {tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""}
+        },
+
+        ; ---- 2 -> 3: orient the master opposite the stack -----------------
+        {
+            name: "2->3 from left-stacked",
+            state: {tileLayout: "left", twoPaneLayout: "left-stacked", singlePaneSide: ""},
+            oldCount: 2, newCount: 3,
+            expected: {tileLayout: "right", twoPaneLayout: "left-stacked", singlePaneSide: ""}
+        },
+        {
+            name: "2->3 from right-stacked",
+            state: {tileLayout: "bottom", twoPaneLayout: "right-stacked", singlePaneSide: ""},
+            oldCount: 2, newCount: 3,
+            expected: {tileLayout: "left", twoPaneLayout: "right-stacked", singlePaneSide: ""}
+        },
+        {
+            name: "2->3 from top-bottom",
+            state: {tileLayout: "left", twoPaneLayout: "top-bottom", singlePaneSide: ""},
+            oldCount: 2, newCount: 3,
+            expected: {tileLayout: "top", twoPaneLayout: "top-bottom", singlePaneSide: ""}
+        },
+        {
+            name: "2->3 from visor",
+            state: {tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            oldCount: 2, newCount: 3,
+            expected: {tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""}
+        },
+        {
+            name: "2->3 from left-stacked already right",
+            state: {tileLayout: "right", twoPaneLayout: "left-stacked", singlePaneSide: ""},
+            oldCount: 2, newCount: 3,
+            expected: {tileLayout: "right", twoPaneLayout: "left-stacked", singlePaneSide: ""}
+        },
+
+        ; ---- 2 -> 1: remember the side the stack collapsed from -----------
+        {
+            name: "2->1 from left-stacked",
+            state: {tileLayout: "bottom", twoPaneLayout: "left-stacked", singlePaneSide: ""},
+            oldCount: 2, newCount: 1,
+            expected: {tileLayout: "bottom", twoPaneLayout: "left-stacked", singlePaneSide: "left"}
+        },
+        {
+            name: "2->1 from right-stacked",
+            state: {tileLayout: "bottom", twoPaneLayout: "right-stacked", singlePaneSide: ""},
+            oldCount: 2, newCount: 1,
+            expected: {tileLayout: "bottom", twoPaneLayout: "right-stacked", singlePaneSide: "right"}
+        },
+        {
+            name: "2->1 from top-bottom",
+            state: {tileLayout: "bottom", twoPaneLayout: "top-bottom", singlePaneSide: "left"},
+            oldCount: 2, newCount: 1,
+            expected: {tileLayout: "bottom", twoPaneLayout: "top-bottom", singlePaneSide: ""}
+        },
+
+        ; ---- 3 -> 2: turn the master back into a stack --------------------
+        {
+            name: "3->2 from right",
+            state: {tileLayout: "right", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            oldCount: 3, newCount: 2,
+            expected: {tileLayout: "right", twoPaneLayout: "left-stacked", singlePaneSide: ""}
+        },
+        {
+            name: "3->2 from left",
+            state: {tileLayout: "left", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            oldCount: 3, newCount: 2,
+            expected: {tileLayout: "left", twoPaneLayout: "right-stacked", singlePaneSide: ""}
+        },
+        {
+            name: "3->2 from top",
+            state: {tileLayout: "top", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            oldCount: 3, newCount: 2,
+            expected: {tileLayout: "top", twoPaneLayout: "top-bottom", singlePaneSide: ""}
+        },
+        {
+            name: "3->2 from bottom",
+            state: {tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            oldCount: 3, newCount: 2,
+            expected: {tileLayout: "bottom", twoPaneLayout: "top-bottom", singlePaneSide: ""}
+        },
+        {
+            name: "3->2 from an unknown tile layout",
+            state: {tileLayout: "custom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            oldCount: 3, newCount: 2,
+            expected: {tileLayout: "custom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""}
+        },
+
+        ; ---- counts the table must leave alone ----------------------------
+        {
+            name: "1->1 unchanged",
+            state: {tileLayout: "left", twoPaneLayout: "top-bottom", singlePaneSide: "right"},
+            oldCount: 1, newCount: 1,
+            expected: {tileLayout: "left", twoPaneLayout: "top-bottom", singlePaneSide: "right"}
+        },
+        {
+            name: "2->2 unchanged",
+            state: {tileLayout: "right", twoPaneLayout: "left-stacked", singlePaneSide: "left"},
+            oldCount: 2, newCount: 2,
+            expected: {tileLayout: "right", twoPaneLayout: "left-stacked", singlePaneSide: "left"}
+        },
+        {
+            name: "3->3 unchanged",
+            state: {tileLayout: "left", twoPaneLayout: "top-bottom", singlePaneSide: ""},
+            oldCount: 3, newCount: 3,
+            expected: {tileLayout: "left", twoPaneLayout: "top-bottom", singlePaneSide: ""}
+        },
+        {
+            name: "4->3 unchanged",
+            state: {tileLayout: "bottom", twoPaneLayout: "left-stacked", singlePaneSide: ""},
+            oldCount: 4, newCount: 3,
+            expected: {tileLayout: "bottom", twoPaneLayout: "left-stacked", singlePaneSide: ""}
+        },
+        {
+            name: "3->4 unchanged",
+            state: {tileLayout: "top", twoPaneLayout: "right-stacked", singlePaneSide: "right"},
+            oldCount: 3, newCount: 4,
+            expected: {tileLayout: "top", twoPaneLayout: "right-stacked", singlePaneSide: "right"}
+        }
+    ]
+}
+
+; Runs every transition vector, including the non-mutation check.
+; Returns {cases, failures, firstFailure}; firstFailure is "" on a clean run.
+QuakeTransitionSelfTest()
+{
+    vectors := QuakeTransitionVectors()
+    failures := 0
+    firstFailure := ""
+
+    for vec in vectors
+    {
+        before := {
+            tileLayout: vec.state.tileLayout,
+            twoPaneLayout: vec.state.twoPaneLayout,
+            singlePaneSide: vec.state.singlePaneSide
+        }
+        actual := QuakeTransitionState(vec.state, vec.oldCount, vec.newCount)
+        mismatch := QTransitionMismatch(vec, actual, before)
+        if (mismatch != "")
+        {
+            failures += 1
+            if (firstFailure == "")
+                firstFailure := vec.name . ": " . mismatch
+        }
+    }
+
+    return {cases: vectors.Length, failures: failures, firstFailure: firstFailure}
+}

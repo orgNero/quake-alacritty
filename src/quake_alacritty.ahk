@@ -2247,41 +2247,24 @@ SpawnSplit()
         curTL := GetMonTileLayout(targetMon)
         curSP := GetMonSinglePaneSide(targetMon)
 
-        if (oldCount == 1 && newHwnd)
+        newCount := oldCount + (newHwnd ? 1 : 0)
+        st := QuakeTransitionState(
+            { tileLayout: curTL, twoPaneLayout: curTP, singlePaneSide: curSP },
+            oldCount, newCount)
+        SetMonTileLayout(targetMon, st.tileLayout)
+        SetMonTwoPaneLayout(targetMon, st.twoPaneLayout)
+        SetMonSinglePaneSide(targetMon, st.singlePaneSide)
+
+        ; Pane order stays here: a new third pane joins on the side its stack
+        ; came from. newCount == 3 with a fresh window means 2 -> 3.
+        if (newHwnd && newCount == 3 && monWindows.Length >= 2)
         {
-            ; 1 -> 2 panes:
-            if (curSP == "left")
-            {
-                SetMonTwoPaneLayout(targetMon, "left-stacked")
-                SetMonSinglePaneSide(targetMon, "")
-            }
-            else if (curSP == "right")
-            {
-                SetMonTwoPaneLayout(targetMon, "right-stacked")
-                SetMonSinglePaneSide(targetMon, "")
-            }
-        }
-        else if (oldCount == 2 && newHwnd)
-        {
-            ; 2 -> 3 panes:
-            if (curTP == "left-stacked")
-            {
-                SetMonTileLayout(targetMon, "right")
-                if (monWindows.Length >= 2)
-                    g_MonitorWindows[targetMon] := [monWindows[1], newHwnd, monWindows[2]]
-            }
-            else if (curTP == "right-stacked")
-            {
-                SetMonTileLayout(targetMon, "left")
-                if (monWindows.Length >= 2)
-                    g_MonitorWindows[targetMon] := [newHwnd, monWindows[1], monWindows[2]]
-            }
-            else if (curTP == "top-bottom")
-            {
-                SetMonTileLayout(targetMon, "top")
-                if (monWindows.Length >= 2)
-                    g_MonitorWindows[targetMon] := [monWindows[1], monWindows[2], newHwnd]
-            }
+            if (st.twoPaneLayout == "left-stacked")
+                g_MonitorWindows[targetMon] := [monWindows[1], newHwnd, monWindows[2]]
+            else if (st.twoPaneLayout == "right-stacked")
+                g_MonitorWindows[targetMon] := [newHwnd, monWindows[1], monWindows[2]]
+            else if (st.twoPaneLayout == "top-bottom")
+                g_MonitorWindows[targetMon] := [monWindows[1], monWindows[2], newHwnd]
         }
 
         TileAlacritty(targetMon)
@@ -2298,39 +2281,24 @@ SpawnSplit()
     else
     {
         ; Hopping mode transitions
-        if (oldCount == 1 && newHwnd)
+        newCount := oldCount + (newHwnd ? 1 : 0)
+        st := QuakeTransitionState(
+            { tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide },
+            oldCount, newCount)
+        g_TileLayout := st.tileLayout
+        g_TwoPaneLayout := st.twoPaneLayout
+        g_SinglePaneSide := st.singlePaneSide
+
+        ; Pane order stays here: 2 -> 3 inserts the new pane on the side its
+        ; stack came from. newCount == 3 with a fresh window means 2 -> 3.
+        if (newHwnd && newCount == 3 && allBefore.Length >= 2)
         {
-            if (g_SinglePaneSide == "left")
-            {
-                g_TwoPaneLayout := "left-stacked"
-                g_SinglePaneSide := ""
-            }
-            else if (g_SinglePaneSide == "right")
-            {
-                g_TwoPaneLayout := "right-stacked"
-                g_SinglePaneSide := ""
-            }
-        }
-        else if (oldCount == 2 && newHwnd)
-        {
-            if (g_TwoPaneLayout == "left-stacked")
-            {
-                g_TileLayout := "right"
-                if (allBefore.Length >= 2)
-                    g_AlacrittyOrder := [allBefore[1], newHwnd, allBefore[2]]
-            }
-            else if (g_TwoPaneLayout == "right-stacked")
-            {
-                g_TileLayout := "left"
-                if (allBefore.Length >= 2)
-                    g_AlacrittyOrder := [newHwnd, allBefore[1], allBefore[2]]
-            }
-            else if (g_TwoPaneLayout == "top-bottom")
-            {
-                g_TileLayout := "top"
-                if (allBefore.Length >= 2)
-                    g_AlacrittyOrder := [allBefore[1], allBefore[2], newHwnd]
-            }
+            if (st.twoPaneLayout == "left-stacked")
+                g_AlacrittyOrder := [allBefore[1], newHwnd, allBefore[2]]
+            else if (st.twoPaneLayout == "right-stacked")
+                g_AlacrittyOrder := [newHwnd, allBefore[1], allBefore[2]]
+            else if (st.twoPaneLayout == "top-bottom")
+                g_AlacrittyOrder := [allBefore[1], allBefore[2], newHwnd]
         }
 
         TileAlacritty(targetMon)
@@ -2391,26 +2359,15 @@ CloseSplit()
 
             curTP := GetMonTwoPaneLayout(targetMon)
             curTL := GetMonTileLayout(targetMon)
+            curSP := GetMonSinglePaneSide(targetMon)
 
             ; Handle dynamic transitions when closing panes:
-            if (oldCount == 2)
-            {
-                if (curTP == "left-stacked")
-                    SetMonSinglePaneSide(targetMon, "left")
-                else if (curTP == "right-stacked")
-                    SetMonSinglePaneSide(targetMon, "right")
-                else
-                    SetMonSinglePaneSide(targetMon, "")
-            }
-            else if (oldCount == 3)
-            {
-                if (curTL == "right")
-                    SetMonTwoPaneLayout(targetMon, "left-stacked")
-                else if (curTL == "left")
-                    SetMonTwoPaneLayout(targetMon, "right-stacked")
-                else if (curTL == "top" || curTL == "bottom")
-                    SetMonTwoPaneLayout(targetMon, "top-bottom")
-            }
+            st := QuakeTransitionState(
+                { tileLayout: curTL, twoPaneLayout: curTP, singlePaneSide: curSP },
+                oldCount, newList.Length)
+            SetMonTileLayout(targetMon, st.tileLayout)
+            SetMonTwoPaneLayout(targetMon, st.twoPaneLayout)
+            SetMonSinglePaneSide(targetMon, st.singlePaneSide)
 
             if (g_MonitorWindows[targetMon].Length > 0)
             {
@@ -2435,26 +2392,14 @@ CloseSplit()
                     break
             }
 
-            if (oldCount == 2)
-            {
-                if (g_TwoPaneLayout == "left-stacked")
-                    g_SinglePaneSide := "left"
-                else if (g_TwoPaneLayout == "right-stacked")
-                    g_SinglePaneSide := "right"
-                else
-                    g_SinglePaneSide := ""
-            }
-            else if (oldCount == 3)
-            {
-                if (g_TileLayout == "right")
-                    g_TwoPaneLayout := "left-stacked"
-                else if (g_TileLayout == "left")
-                    g_TwoPaneLayout := "right-stacked"
-                else if (g_TileLayout == "top" || g_TileLayout == "bottom")
-                    g_TwoPaneLayout := "top-bottom"
-            }
-
             newWindows := GetAlacrittyWindows()
+            st := QuakeTransitionState(
+                { tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide },
+                oldCount, newWindows.Length)
+            g_TileLayout := st.tileLayout
+            g_TwoPaneLayout := st.twoPaneLayout
+            g_SinglePaneSide := st.singlePaneSide
+
             if (newWindows.Length > 0)
             {
                 TileAlacritty()
@@ -2566,6 +2511,7 @@ HandleDisplayChange()
 WatchdogCheck()
 {
     global g_LayoutLock, g_MultiMonitorMode, g_MonitorWindows, g_MonitorDividers, g_Dividers, g_AlacrittyOrder
+    global g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
     DetectHiddenWindows true
 
     if (g_LayoutLock > 0)
@@ -2681,25 +2627,14 @@ WatchdogCheck()
                     {
                         curTP := GetMonTwoPaneLayout(monId)
                         curTL := GetMonTileLayout(monId)
+                        curSP := GetMonSinglePaneSide(monId)
 
-                        if (oldCount == 2)
-                        {
-                            if (curTP == "left-stacked")
-                                SetMonSinglePaneSide(monId, "left")
-                            else if (curTP == "right-stacked")
-                                SetMonSinglePaneSide(monId, "right")
-                            else
-                                SetMonSinglePaneSide(monId, "")
-                        }
-                        else if (oldCount == 3)
-                        {
-                            if (curTL == "right")
-                                SetMonTwoPaneLayout(monId, "left-stacked")
-                            else if (curTL == "left")
-                                SetMonTwoPaneLayout(monId, "right-stacked")
-                            else if (curTL == "top" || curTL == "bottom")
-                                SetMonTwoPaneLayout(monId, "top-bottom")
-                        }
+                        st := QuakeTransitionState(
+                            { tileLayout: curTL, twoPaneLayout: curTP, singlePaneSide: curSP },
+                            oldCount, aliveList.Length)
+                        SetMonTileLayout(monId, st.tileLayout)
+                        SetMonTwoPaneLayout(monId, st.twoPaneLayout)
+                        SetMonSinglePaneSide(monId, st.singlePaneSide)
 
                         TileAlacritty(monId)
                         if (visorHadFocus && aliveList.Length > 0 && WinExist("ahk_id " aliveList[aliveList.Length]))
@@ -2754,24 +2689,12 @@ WatchdogCheck()
 
                     if (anyVisible)
                     {
-                        if (oldCount == 2)
-                        {
-                            if (g_TwoPaneLayout == "left-stacked")
-                                g_SinglePaneSide := "left"
-                            else if (g_TwoPaneLayout == "right-stacked")
-                                g_SinglePaneSide := "right"
-                            else
-                                g_SinglePaneSide := ""
-                        }
-                        else if (oldCount == 3)
-                        {
-                            if (g_TileLayout == "right")
-                                g_TwoPaneLayout := "left-stacked"
-                            else if (g_TileLayout == "left")
-                                g_TwoPaneLayout := "right-stacked"
-                            else if (g_TileLayout == "top" || g_TileLayout == "bottom")
-                                g_TwoPaneLayout := "top-bottom"
-                        }
+                        st := QuakeTransitionState(
+                            { tileLayout: g_TileLayout, twoPaneLayout: g_TwoPaneLayout, singlePaneSide: g_SinglePaneSide },
+                            oldCount, aliveList.Length)
+                        g_TileLayout := st.tileLayout
+                        g_TwoPaneLayout := st.twoPaneLayout
+                        g_SinglePaneSide := st.singlePaneSide
 
                         TileAlacritty()
                         if (visorHadFocus && aliveList.Length > 0 && WinExist("ahk_id " aliveList[aliveList.Length]))
@@ -3008,7 +2931,13 @@ RunSelfTest()
     if (geo.failures > 0)
         EmitSelfTest("geometry_firstFailure", geo.firstFailure)
 
-    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0) ? 1 : 0
+    tr := QuakeTransitionSelfTest()
+    EmitSelfTest("transition_cases", tr.cases)
+    EmitSelfTest("transition_failures", tr.failures)
+    if (tr.failures > 0)
+        EmitSelfTest("transition_firstFailure", tr.firstFailure)
+
+    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0) ? 1 : 0
     EmitSelfTest("ok", ok)
 
     ExitApp(ok == 1 ? 0 : 1)
