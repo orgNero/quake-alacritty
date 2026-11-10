@@ -9,7 +9,8 @@ Automated verification harness for Quake Alacritty PowerShell modules and tools.
   - `tests/QuakeCommon.Tests.ps1`: Tests shared helper logic in `src/quake_common.ps1` (`Merge-QuakeIniContent`, `Compare-QuakeVersion`, install state read/write, version/schema discovery, and executable probing).
   - `tests/Digest.Tests.ps1`: Tests release notes SHA-256 digest parsing in `Get-QuakeArchiveDigestFromNotes` (`ok`, `missing`, `malformed` states).
 - **AutoHotkey v2 Self-Test (`--selftest`)**: Validates `src/quake_alacritty.ahk` startup, configuration parsing (`--selftest-config <path>`), hotkey bindings, shell resolution, monitor detection, and `WSLENV` merging non-interactively without side effects.
-- **Workflow & Packaging Checks**: Validates GitHub Actions SHA pins and packaging boundaries (`tests/run-workflow-checks.ps1`).
+- **Workflow & Packaging Checks**: Validates GitHub Actions SHA pins, the Windows 2022/2025 CI matrix labels, the new shipped file `quake_layout.ahk`, `WinWaitClose(` pane watchers, adaptive watchdog constants (`g_WATCHDOG_IDLE_MS := 1000`, `g_WATCHDOG_FAST_MS := 100`) and absence of `SetTimer(WatchdogCheck, 250)` (`tests/run-workflow-checks.ps1`).
+- **Self-Test Vector Gates**: `run-selftest.ps1` requires `selftest.ok=1`, zero binding/config/geometry/monitor/transition/direction failures, `pane_watchers=1`, adaptive watchdog constants, and minimum case counts (geometry >= 30, monitor >= 14, transition >= 13, direction >= 14).
 
 ## How to Run from Linux (WSL Interop)
 
@@ -67,6 +68,10 @@ Or run AutoHotkey directly with `--selftest`:
 ```powershell
 & 'C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe' /ErrorStdOut src\quake_alacritty.ahk --selftest --selftest-config src\config.ini
 ```
+
+## CI Matrix
+
+CI (`.github/workflows/ci.yml`) runs the full suite on `windows-2022` and `windows-2025` with `fail-fast: false`.
 
 ## Manual Matrix Pointer
 

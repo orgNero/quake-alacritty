@@ -65,6 +65,38 @@ if (-not (Test-Path -LiteralPath $releasePath)) {
     }
 }
 
+$ciPath = Join-Path $workflowsDir 'ci.yml'
+if (-not (Test-Path -LiteralPath $ciPath)) {
+    $failures.Add("WORKFLOW_CHECK_FAIL: ci.yml not found")
+} else {
+    $ciContent = Get-Content -LiteralPath $ciPath -Raw
+    if ($ciContent -notmatch 'windows-2022') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: ci.yml must contain 'windows-2022'")
+    }
+    if ($ciContent -notmatch 'windows-2025') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: ci.yml must contain 'windows-2025'")
+    }
+}
+
+$ahkPath = Join-Path $repo 'src\quake_alacritty.ahk'
+if (-not (Test-Path -LiteralPath $ahkPath)) {
+    $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk not found")
+} else {
+    $ahkContent = Get-Content -LiteralPath $ahkPath -Raw
+    if ($ahkContent -notmatch 'WinWaitClose\(') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'WinWaitClose('")
+    }
+    if ($ahkContent -notmatch 'g_WATCHDOG_IDLE_MS\s*:=\s*1000') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'g_WATCHDOG_IDLE_MS := 1000'")
+    }
+    if ($ahkContent -notmatch 'g_WATCHDOG_FAST_MS\s*:=\s*100') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'g_WATCHDOG_FAST_MS := 100'")
+    }
+    if ($ahkContent -match 'SetTimer\(WatchdogCheck,\s*250\)') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must not contain 'SetTimer(WatchdogCheck, 250)'")
+    }
+}
+
 if ($failures.Count -gt 0) {
     foreach ($failure in $failures) {
         Write-Output $failure
