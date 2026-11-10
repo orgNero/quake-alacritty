@@ -1041,3 +1041,253 @@ QuakeTransitionSelfTest()
 
     return {cases: vectors.Length, failures: failures, firstFailure: firstFailure}
 }
+
+; -------------------------------------------------------------
+; Directional target (one chooser for focus and swap)
+; -------------------------------------------------------------
+; Picks the nearest pane centre in a direction from the active pane's centre.
+; This is the single source of the scan, threshold, distance and tie-break
+; rule that FocusDirection and SwapDirection used to duplicate. It is pure: it
+; reads only the caller's items and returns an HWND (or 0).
+;
+; items: Array<{hwnd, cx, cy}>; cx/cy are window centres in physical pixels.
+;        The item whose hwnd equals excludeHwnd supplies the active centre.
+; dir:   "left" | "right" | "up" | "down".
+; Returns the chosen hwnd, or 0 when there is no valid candidate (including
+; when excludeHwnd is not present in items, so no active centre is known).
+QuakeChooseDirectionalTarget(items, dir, excludeHwnd, thresholdPx, tiePx)
+{
+    acx := 0
+    acy := 0
+    haveActive := false
+    for item in items
+    {
+        if (item.hwnd == excludeHwnd)
+        {
+            acx := item.cx
+            acy := item.cy
+            haveActive := true
+            break
+        }
+    }
+    if (!haveActive)
+        return 0
+
+    bestHwnd := 0
+    bestDist := 99999999
+    bestTcx  := 0
+    bestTcy  := 0
+    seen := Map()
+
+    for item in items
+    {
+        if (item.hwnd == excludeHwnd)
+            continue
+        if (seen.Has(item.hwnd))
+            continue
+        seen[item.hwnd] := true
+
+        tcx := item.cx
+        tcy := item.cy
+
+        valid := false
+        if (dir == "left"  && tcx < acx - thresholdPx)
+            valid := true
+        else if (dir == "right" && tcx > acx + thresholdPx)
+            valid := true
+        else if (dir == "up"    && tcy < acy - thresholdPx)
+            valid := true
+        else if (dir == "down"  && tcy > acy + thresholdPx)
+            valid := true
+
+        if (!valid)
+            continue
+
+        dist := (tcx - acx)**2 + (tcy - acy)**2
+        ; Tie-breaking for equidistant targets:
+        ; For horizontal navigation (left/right), prefer higher up (smaller tcy).
+        ; For vertical navigation (up/down), prefer further left (smaller tcx).
+        isBetter := false
+        if (dist < bestDist - tiePx)
+            isBetter := true
+        else if (Abs(dist - bestDist) <= tiePx)
+        {
+            if (dir == "left" || dir == "right")
+                isBetter := (tcy < bestTcy)
+            else
+                isBetter := (tcx < bestTcx)
+        }
+
+        if (isBetter)
+        {
+            bestDist := dist
+            bestHwnd := item.hwnd
+            bestTcx  := tcx
+            bestTcy  := tcy
+        }
+    }
+
+    return bestHwnd
+}
+
+; Literal direction vectors. The active pane (hwnd 100) sits at (1000, 1000)
+; in every case; threshold and tie are the production values. Expectations are
+; written out by hand and are never produced by calling the chooser.
+QuakeDirectionVectors()
+{
+    return [
+        ; ---- threshold: exactly at it is invalid, one pixel past is valid ----
+        {
+            name: "left at threshold is invalid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 950, cy: 1000}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 0
+        },
+        {
+            name: "left one past threshold is valid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 949, cy: 1000}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+        {
+            name: "right at threshold is invalid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 1050, cy: 1000}],
+            dir: "right", exclude: 100, threshold: 50, tie: 100,
+            expected: 0
+        },
+        {
+            name: "right one past threshold is valid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 1051, cy: 1000}],
+            dir: "right", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+        {
+            name: "up at threshold is invalid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 1000, cy: 950}],
+            dir: "up", exclude: 100, threshold: 50, tie: 100,
+            expected: 0
+        },
+        {
+            name: "up one past threshold is valid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 1000, cy: 949}],
+            dir: "up", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+        {
+            name: "down at threshold is invalid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 1000, cy: 1050}],
+            dir: "down", exclude: 100, threshold: 50, tie: 100,
+            expected: 0
+        },
+        {
+            name: "down one past threshold is valid",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 1, cx: 1000, cy: 1051}],
+            dir: "down", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+
+        ; ---- nearest wins when distances are clearly apart ------------------
+        {
+            name: "left nearest wins",
+            items: [{hwnd: 100, cx: 1000, cy: 1000},
+                    {hwnd: 1, cx: 800, cy: 1000},
+                    {hwnd: 2, cx: 500, cy: 1000}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+        {
+            name: "up nearest wins",
+            items: [{hwnd: 100, cx: 1000, cy: 1000},
+                    {hwnd: 1, cx: 1000, cy: 800},
+                    {hwnd: 2, cx: 1000, cy: 500}],
+            dir: "up", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+
+        ; ---- equal distance: horizontal prefers smaller tcy, vertical tcx ---
+        {
+            name: "left equal distance prefers smaller tcy",
+            items: [{hwnd: 100, cx: 1000, cy: 1000},
+                    {hwnd: 1, cx: 900, cy: 900},
+                    {hwnd: 2, cx: 900, cy: 1100}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+        {
+            name: "up equal distance prefers smaller tcx",
+            items: [{hwnd: 100, cx: 1000, cy: 1000},
+                    {hwnd: 1, cx: 900, cy: 900},
+                    {hwnd: 2, cx: 1100, cy: 900}],
+            dir: "up", exclude: 100, threshold: 50, tie: 100,
+            expected: 1
+        },
+
+        ; ---- inside the tie window the tie-break can beat a nearer pane -----
+        {
+            name: "left tie window lets smaller tcy win",
+            items: [{hwnd: 100, cx: 1000, cy: 1000},
+                    {hwnd: 1, cx: 949, cy: 1000},
+                    {hwnd: 2, cx: 949, cy: 999}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 2
+        },
+        {
+            name: "up tie window lets smaller tcx win",
+            items: [{hwnd: 100, cx: 1000, cy: 1000},
+                    {hwnd: 1, cx: 1000, cy: 949},
+                    {hwnd: 2, cx: 999, cy: 949}],
+            dir: "up", exclude: 100, threshold: 50, tie: 100,
+            expected: 2
+        },
+
+        ; ---- exclusion, duplicates and empty results ------------------------
+        {
+            name: "active pane is never its own target",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 0
+        },
+        {
+            name: "duplicate candidate hwnd is counted once",
+            items: [{hwnd: 100, cx: 1000, cy: 1000},
+                    {hwnd: 7, cx: 900, cy: 1000},
+                    {hwnd: 7, cx: 900, cy: 1000}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 7
+        },
+        {
+            name: "no candidate in the requested direction",
+            items: [{hwnd: 100, cx: 1000, cy: 1000}, {hwnd: 5, cx: 1100, cy: 1000}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 0
+        },
+        {
+            name: "missing active item has no centre",
+            items: [{hwnd: 7, cx: 900, cy: 1000}],
+            dir: "left", exclude: 100, threshold: 50, tie: 100,
+            expected: 0
+        }
+    ]
+}
+
+; Runs every direction vector through the chooser.
+; Returns {cases, failures, firstFailure}; firstFailure is "" on a clean run.
+QuakeDirectionSelfTest()
+{
+    vectors := QuakeDirectionVectors()
+    failures := 0
+    firstFailure := ""
+
+    for vec in vectors
+    {
+        actual := QuakeChooseDirectionalTarget(vec.items, vec.dir, vec.exclude, vec.threshold, vec.tie)
+        if (actual != vec.expected)
+        {
+            failures += 1
+            if (firstFailure == "")
+                firstFailure := vec.name . ": got " . actual . ", expected " . vec.expected
+        }
+    }
+
+    return {cases: vectors.Length, failures: failures, firstFailure: firstFailure}
+}

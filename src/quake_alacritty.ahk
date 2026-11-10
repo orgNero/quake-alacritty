@@ -36,6 +36,11 @@ global g_TileLayout         := "bottom"
 global g_TwoPaneLayout      := "side-by-side-visor"
 global g_SinglePaneSide     := ""
 
+; Spatial tolerances in physical pixels
+global g_DIRECTION_THRESHOLD_PX := 50
+global g_DIRECTION_TIE_PX       := 100
+global g_SPATIAL_SORT_TIE_PX    := 60
+
 ; Hotkey mappings (defaults if config is absent or partial)
 global g_KeyToggleVisor     := "#sc029"
 global g_KeySplit           := "!Enter"
@@ -582,7 +587,7 @@ GetAlacrittyWindows()
 ; Helper: Maintains a stable window ordering in hopping mode so splits don't jump around
 SyncWindowOrder(realWindows)
 {
-    global g_AlacrittyOrder
+    global g_AlacrittyOrder, g_SPATIAL_SORT_TIE_PX
 
     ; 1. Keep currently tracked windows that are still alive
     newOrder := []
@@ -626,7 +631,7 @@ SyncWindowOrder(realWindows)
                 try {
                     WinGetPos(&x1, &y1,,, "ahk_id " addedWindows[j])
                     WinGetPos(&x2, &y2,,, "ahk_id " addedWindows[j+1])
-                    if (y1 > y2 + 60 || (Abs(y1 - y2) <= 60 && x1 > x2)) {
+                    if (y1 > y2 + g_SPATIAL_SORT_TIE_PX || (Abs(y1 - y2) <= g_SPATIAL_SORT_TIE_PX && x1 > x2)) {
                         temp := addedWindows[j]
                         addedWindows[j] := addedWindows[j+1]
                         addedWindows[j+1] := temp
@@ -647,7 +652,7 @@ SyncWindowOrder(realWindows)
 ; Helper: Maintains per-monitor window partitioning for isolated workspaces
 SyncMonitorWindows(targetMon := 0)
 {
-    global g_MultiMonitorMode, g_MonitorWindows, g_AlacrittyOrder, g_LayoutLock
+    global g_MultiMonitorMode, g_MonitorWindows, g_AlacrittyOrder, g_LayoutLock, g_SPATIAL_SORT_TIE_PX
     DetectHiddenWindows true
     realWindows := GetAlacrittyWindows()
 
@@ -786,7 +791,7 @@ SyncMonitorWindows(targetMon := 0)
                         try {
                             WinGetPos(&x1, &y1,,, "ahk_id " winList[j])
                             WinGetPos(&x2, &y2,,, "ahk_id " winList[j+1])
-                            if (y1 > y2 + 60 || (Abs(y1 - y2) <= 60 && x1 > x2)) {
+                            if (y1 > y2 + g_SPATIAL_SORT_TIE_PX || (Abs(y1 - y2) <= g_SPATIAL_SORT_TIE_PX && x1 > x2)) {
                                 temp := winList[j]
                                 winList[j] := winList[j+1]
                                 winList[j+1] := temp
@@ -998,6 +1003,31 @@ TileAlacritty(targetMon := 0, syncWindows := true)
 ; Keyboard Navigation & Swapping
 ; -------------------------------------------------------------
 
+; Helper: Chooses the pane to focus/swap in a direction. Reads the centres of
+; the active window and every candidate, then hands the pure choice to
+; QuakeChooseDirectionalTarget. Returns 0 when there is no target.
+FindDirectionalTarget(candidates, dir, excludeHwnd)
+{
+    global g_DIRECTION_THRESHOLD_PX, g_DIRECTION_TIE_PX
+    if (!excludeHwnd || !WinExist("ahk_id " excludeHwnd))
+        return 0
+
+    items := []
+    WinGetPos(&ax, &ay, &aw, &ah, "ahk_id " excludeHwnd)
+    items.Push({hwnd: excludeHwnd, cx: ax + (aw / 2), cy: ay + (ah / 2)})
+
+    for hwnd in candidates
+    {
+        if (hwnd == excludeHwnd || !WinExist("ahk_id " hwnd))
+            continue
+        WinGetPos(&tx, &ty, &tw, &th, "ahk_id " hwnd)
+        items.Push({hwnd: hwnd, cx: tx + (tw / 2), cy: ty + (th / 2)})
+    }
+
+    return QuakeChooseDirectionalTarget(items, dir, excludeHwnd,
+        g_DIRECTION_THRESHOLD_PX, g_DIRECTION_TIE_PX)
+}
+
 ; Helper: Switch keyboard typing focus between splits using directional keys
 FocusDirection(dir)
 {
@@ -1024,61 +1054,7 @@ FocusDirection(dir)
     if (candidateWindows.Length <= 1)
         return
 
-    WinGetPos(&ax, &ay, &aw, &ah, "ahk_id " activeHwnd)
-    acx := ax + (aw / 2)
-    acy := ay + (ah / 2)
-
-    bestHwnd := 0
-    bestDist := 99999999
-    bestTcx  := 0
-    bestTcy  := 0
-
-    for hwnd in candidateWindows
-    {
-        if (hwnd == activeHwnd || !WinExist("ahk_id " hwnd))
-            continue
-
-        WinGetPos(&tx, &ty, &tw, &th, "ahk_id " hwnd)
-        tcx := tx + (tw / 2)
-        tcy := ty + (th / 2)
-
-        valid := false
-        if (dir == "left"  && tcx < acx - 50)
-            valid := true
-        else if (dir == "right" && tcx > acx + 50)
-            valid := true
-        else if (dir == "up"    && tcy < acy - 50)
-            valid := true
-        else if (dir == "down"  && tcy > acy + 50)
-            valid := true
-
-        if (valid)
-        {
-            dist := (tcx - acx)**2 + (tcy - acy)**2
-            ; Tie-breaking for equidistant targets:
-            ; For horizontal navigation (left/right), prefer higher up (smaller tcy).
-            ; For vertical navigation (up/down), prefer further left (smaller tcx).
-            isBetter := false
-            if (dist < bestDist - 100)
-                isBetter := true
-            else if (Abs(dist - bestDist) <= 100)
-            {
-                if (dir == "left" || dir == "right")
-                    isBetter := (tcy < bestTcy)
-                else
-                    isBetter := (tcx < bestTcx)
-            }
-
-            if (isBetter)
-            {
-                bestDist := dist
-                bestHwnd := hwnd
-                bestTcx  := tcx
-                bestTcy  := tcy
-            }
-        }
-    }
-
+    bestHwnd := FindDirectionalTarget(candidateWindows, dir, activeHwnd)
     if (bestHwnd)
         WinActivate("ahk_id " bestHwnd)
 }
@@ -1111,58 +1087,7 @@ SwapDirection(dir)
     if (candidateWindows.Length <= 1)
         return
 
-    WinGetPos(&ax, &ay, &aw, &ah, "ahk_id " activeHwnd)
-    acx := ax + (aw / 2)
-    acy := ay + (ah / 2)
-
-    bestHwnd := 0
-    bestDist := 99999999
-    bestTcx  := 0
-    bestTcy  := 0
-
-    for hwnd in candidateWindows
-    {
-        if (hwnd == activeHwnd || !WinExist("ahk_id " hwnd))
-            continue
-
-        WinGetPos(&tx, &ty, &tw, &th, "ahk_id " hwnd)
-        tcx := tx + (tw / 2)
-        tcy := ty + (th / 2)
-
-        valid := false
-        if (dir == "left"  && tcx < acx - 50)
-            valid := true
-        else if (dir == "right" && tcx > acx + 50)
-            valid := true
-        else if (dir == "up"    && tcy < acy - 50)
-            valid := true
-        else if (dir == "down"  && tcy > acy + 50)
-            valid := true
-
-        if (valid)
-        {
-            dist := (tcx - acx)**2 + (tcy - acy)**2
-            isBetter := false
-            if (dist < bestDist - 100)
-                isBetter := true
-            else if (Abs(dist - bestDist) <= 100)
-            {
-                if (dir == "left" || dir == "right")
-                    isBetter := (tcy < bestTcy)
-                else
-                    isBetter := (tcx < bestTcx)
-            }
-
-            if (isBetter)
-            {
-                bestDist := dist
-                bestHwnd := hwnd
-                bestTcx  := tcx
-                bestTcy  := tcy
-            }
-        }
-    }
-
+    bestHwnd := FindDirectionalTarget(candidateWindows, dir, activeHwnd)
     if (!bestHwnd)
         return
 
@@ -2937,7 +2862,13 @@ RunSelfTest()
     if (tr.failures > 0)
         EmitSelfTest("transition_firstFailure", tr.firstFailure)
 
-    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0) ? 1 : 0
+    dr := QuakeDirectionSelfTest()
+    EmitSelfTest("direction_cases", dr.cases)
+    EmitSelfTest("direction_failures", dr.failures)
+    if (dr.failures > 0)
+        EmitSelfTest("direction_firstFailure", dr.firstFailure)
+
+    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0) ? 1 : 0
     EmitSelfTest("ok", ok)
 
     ExitApp(ok == 1 ? 0 : 1)
