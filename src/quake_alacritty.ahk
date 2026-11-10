@@ -67,6 +67,8 @@ global g_Dividers           := []
 
 ; Isolated per-monitor trackers: one workspace object per monitor fingerprint (QM2).
 global g_Workspaces := Map()  ; key (fingerprint) -> workspace {key, monId, windows, dividers, tileLayout, twoPaneLayout, singlePaneSide}
+; Event-driven pane-close watcher registry (QW1): hwnd -> workspace key.
+global g_PaneWatchers := Map()
 ; Monitor fingerprints from the last descriptor probe (QM1). Diagnostics only;
 ; QM3 owns reconciliation against this topology.
 global g_MonitorDescriptors   := []
@@ -760,6 +762,9 @@ SyncMonitorWindows(targetMon := 0)
             if (!isAlive)
                 continue
 
+            ; Register an event-driven close watcher for every pane that stays.
+            WatchPaneClose(hwnd, ws.key)
+
             ; If window is visible, check if user dragged it to another monitor
             if (DllCall("IsWindowVisible", "Ptr", hwnd))
             {
@@ -787,6 +792,7 @@ SyncMonitorWindows(targetMon := 0)
     {
         wsTo := GetWorkspace(item.toMon)
         wsTo.windows.Push(item.hwnd)
+        WatchPaneClose(item.hwnd, wsTo.key)
     }
 
     ; 2. Identify untracked windows
@@ -831,6 +837,7 @@ SyncMonitorWindows(targetMon := 0)
 
         wsDest := GetWorkspace(destMon)
         wsDest.windows.Push(hwnd)
+        WatchPaneClose(hwnd, wsDest.key)
     }
 
     ; 4. Spatial-sort each workspace's window list (only when all were untracked)
@@ -2323,7 +2330,10 @@ SpawnSplit()
     if (g_MultiMonitorMode == "isolated")
     {
         if (newHwnd && WinExist("ahk_id " newHwnd))
+        {
             wsSS.windows.Push(newHwnd)
+            WatchPaneClose(newHwnd, wsSS.key)
+        }
 
         ; Handle dynamic transitions for target display
         curTP := GetMonTwoPaneLayout(targetMon)
@@ -2598,6 +2608,100 @@ HandleDisplayChange()
         if (IsMonitorVisible(ws.monId))
             TileAlacritty(ws.monId)
     }
+}
+
+; -------------------------------------------------------------
+; Event-driven pane-close watchers (QW1)
+; -------------------------------------------------------------
+; Each tracked pane registers a WinWaitClose watcher that rebalances as
+; soon as the pane dies. OnPaneClosed deletes its entry before acting, so
+; a duplicate invocation is a no-op. The 1 s poll in WatchdogCheck stays as
+; a backstop for a lost watcher or the dispatcher (DEC-12).
+
+WatchPaneClose(hwnd, key)
+{
+    global g_PaneWatchers
+    if (!hwnd || g_PaneWatchers.Has(hwnd))
+        return
+    g_PaneWatchers[hwnd] := key
+    SetTimer(WaitForPaneClose.Bind(hwnd, key), -1)
+}
+
+WaitForPaneClose(hwnd, key)
+{
+    WinWaitClose("ahk_id " hwnd)
+    OnPaneClosed(hwnd, key)
+}
+
+OnPaneClosed(hwnd, key)
+{
+    global g_PaneWatchers, g_LayoutLock, g_Workspaces
+    global g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
+
+    wasTracked := g_PaneWatchers.Has(hwnd)
+    if (wasTracked)
+        g_PaneWatchers.Delete(hwnd)
+    if (!wasTracked)
+        return
+    if (WinExist("ahk_id " hwnd))
+        return
+    if (g_LayoutLock > 0)
+        return
+    if (!g_Workspaces.Has(key))
+        return
+
+    ws := g_Workspaces[key]
+    oldCount := ws.windows.Length
+    visorHadFocus := ContainsHwnd(ws.windows, WinActive("A"))
+
+    ; Remove hwnd from the workspace window list.
+    newList := []
+    for h in ws.windows
+    {
+        if (h != hwnd)
+            newList.Push(h)
+    }
+    ws.windows := newList
+    newCount := ws.windows.Length
+
+    ; Apply the shared pane-count transition table.
+    st := QuakeTransitionState(
+        { tileLayout: ws.tileLayout, twoPaneLayout: ws.twoPaneLayout, singlePaneSide: ws.singlePaneSide },
+        oldCount, newCount)
+    ws.tileLayout := st.tileLayout
+    ws.twoPaneLayout := st.twoPaneLayout
+    ws.singlePaneSide := st.singlePaneSide
+
+    ; If any remaining window is visible, retile and (only when the visor
+    ; had focus) activate the last surviving pane; otherwise clear dividers.
+    if (ws.windows.Length > 0)
+    {
+        anyVisible := false
+        for h in ws.windows
+        {
+            if (WinExist("ahk_id " h) && DllCall("IsWindowVisible", "Ptr", h))
+            {
+                anyVisible := true
+                break
+            }
+        }
+        if (anyVisible)
+        {
+            TileAlacritty(ws.monId)
+            if (visorHadFocus && ws.windows.Length > 0 && WinExist("ahk_id " ws.windows[ws.windows.Length]))
+                WinActivate("ahk_id " ws.windows[ws.windows.Length])
+        }
+        else
+        {
+            ClearDividers(ws.monId)
+        }
+    }
+    else
+    {
+        ClearDividers(ws.monId)
+    }
+
+    LogWrite("INFO", "watchdog: pane " . hwnd . " closed (event)")
 }
 
 ; -------------------------------------------------------------
@@ -3133,6 +3237,8 @@ RunSelfTest()
     EmitSelfTest("watchdog_idle_ms", g_WATCHDOG_IDLE_MS)
     EmitSelfTest("watchdog_fast_ms", g_WATCHDOG_FAST_MS)
     EmitSelfTest("workarea_check_ms", g_WORKAREA_CHECK_MS)
+
+    EmitSelfTest("pane_watchers", 1)
 
     EmitSelfTest("workspace_map", 1)
 
