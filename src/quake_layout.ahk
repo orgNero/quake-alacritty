@@ -699,6 +699,19 @@ QuakeGeometryVectors()
             dividers: []
         },
         {
+            name: "2 side-by-side-visor odd width",
+            workArea: {left: 0, top: 0, right: 1921, bottom: 1040},
+            paneCount: 2,
+            opts: {gap: 2, visorHeightPercent: 0.40, tileLayout: "bottom", twoPaneLayout: "side-by-side-visor", singlePaneSide: ""},
+            panes: [
+                {x: 0, y: 0, w: 959, h: 416},
+                {x: 961, y: 0, w: 960, h: 416}
+            ],
+            dividers: [
+                {x: 959, y: 0, w: 2, h: 416}
+            ]
+        },
+        {
             name: "2 side-by-side-visor right taskbar",
             workArea: {left: 0, top: 0, right: 1860, bottom: 1040},
             paneCount: 2,
