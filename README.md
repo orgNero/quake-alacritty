@@ -2,7 +2,7 @@
 
 A sleek, macOS/i3-style drop-down ("visor") terminal setup for **Windows 11** built with **Alacritty** and **AutoHotkey v2**.
 
-Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acrylic background blur, and pixel-perfect DPI-aware click-through cyan seam dividers.
+Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acrylic background blur, and pixel-accurate click-through cyan seam dividers, re-tiled when the work area changes.
 
 [![GitHub Issues](https://img.shields.io/github/issues/orgNero/quake-alacritty?color=38bdf8)](https://github.com/orgNero/quake-alacritty/issues)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -14,7 +14,7 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
 * **Independent Per-Monitor Terminal Workspaces (`Win + §`):**
   * **Isolated Workspaces (`MultiMonitorMode=isolated`, Default):** Each physical monitor maintains its own independent terminal workspace, layout orientation, and seam dividers. Summoning or dismissing the visor on one screen never disturbs or flickers terminals running on another display.
   * **Hopping Mode (`MultiMonitorMode=hopping`):** Prefer a single floating visor? Switch mode to `hopping` in `config.ini` to let a single terminal pool travel between displays to follow your mouse.
-  * **Display Topology Safety:** Automatically detects monitor disconnects and resolution shifts (`WM_DISPLAYCHANGE`), safely migrating any orphaned terminals to your primary display without losing session states.
+  * **Display Topology Safety:** Workspaces are keyed by the display name (a monitor fingerprint), not its ordinal, so a reorder or a resolution change keeps a workspace on the same physical monitor. When a display disappears, its panes migrate to the surviving monitor with the largest overlap, then the nearest centre, then the primary display; two identical monitors can be ambiguous, the fallback is deterministic, and `quake.log` records `display: <old> -> <new>` with the reason.
   * **Cross-Monitor Visor Migration (`Alt + Ctrl + Left / Right`):** Seamlessly relocate or swap your active visor workspace between physical monitors without killing running sessions. Automatically handles spatial left-to-right monitor sorting, work area dimensions, and click-through cyan seam overlays across mixed-DPI displays.
 * **Focus-Aware Dismissal (`Win + §`):** Hiding the visor hands keyboard focus back to the window you were using before summoning it, so typing never stays bound to the now-hidden terminal.
 * **Smart Dynamic Multi-Pane Tiling (`Alt + Enter`, `Alt + L`):**
@@ -35,8 +35,11 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
 * **Adjacent Cyan Dividers:** 
   * Only borders between neighboring terminals are colored (outer screen edges and desktop boundaries remain completely clean and borderless).
   * Rendered as click-through overlay bars (`+E0x20` / `WS_EX_TRANSPARENT`), so mouse selections pass directly into the terminal without interference.
-  * `-DPIScale` enforcement ensures pixel-perfect coordinates on high-DPI displays (125%, 150%, etc.) with zero bleed across monitors.
+  * Coordinates are physical pixels: the rounding is pixel-accurate at the moment a layout is computed, and the layout is recomputed within about one second of a work-area change (taskbar move, resolution change). A DPI-only change which leaves the physical work area unchanged does not need a retile.
 * **Auto-Rebalancing & Transitions (`Alt + W` / `Alt + F4`):** Closing any terminal automatically collapses and re-tiles the remaining ones (supported via `Alt + W`, `Alt + F4`, or shell `exit`). Closing a stacked split preserves the remaining terminal on its half-screen column without snapping to full-width visor. Terminal focus is only reclaimed when a pane already owned it, so a pane exiting in a background or hidden visor re-tiles silently instead of pulling you out of whatever app you switched to.
+  * Pane close is detected by a per-pane `WinWaitClose` watcher, with a one-second poll as backstop.
+  * The watchdog runs at 100 ms only around a spawn/close/display transition and at 1 s when idle; it never activates a pane on a timer.
+  * The close transition uses the same table as `Alt + W`, so a stacked split still preserves its column.
 * **Keyboard Pane Navigation (`Alt + Arrows`):** Hop typing focus between splits without touching the mouse, featuring deterministic tie-breaking across asymmetrical master layouts.
 * **Window Swapping & Rotation (`Alt + Shift + Arrows`, `Alt + Shift + Space`):** Rearrange panes on the fly by swapping with adjacent windows or rotating all positions cyclically without losing keyboard focus.
 * **In-Terminal Startup Help Hint & Cheat Sheet (`quake-help`, `quake-env`):** Displays a sleek 1-line reminder (`💡 Tip: Type 'quake-help' to view keyboard shortcuts`) on every terminal start. Configurable via `ShowHelpOnStart` in `config.ini` (`tip` for sleek 1-line hint, `banner` for full 20-line table, `none` for silent startup, `first-run` for a one-time tip after install — the one-time tip is remembered in `%APPDATA%\alacritty\.first-run-consumed`, so switching to `first-run` later usually shows nothing). Running `quake-help` displays the full electric cyan quickstart cheat sheet on demand anytime, while `quake-env` inspects your setup (OS, AutoHotkey, Alacritty, displays) and copies formatted Markdown to the clipboard for rapid bug reporting.
@@ -359,7 +362,7 @@ The uninstaller:
 
 ### Development & Tests
 
-The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-latest`. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
+The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition and direction vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
 
 Official release ZIP archives carry build provenance attestations; see [SECURITY.md#build-provenance](SECURITY.md#build-provenance) for verification using `gh attestation verify`.
 
@@ -435,6 +438,15 @@ Official release ZIP archives carry build provenance attestations; see [SECURITY
 - Every failure that used to be silent is appended to `%APPDATA%\alacritty\quake.log`: rejected config values, failed hotkey bindings (including a `ToggleVisor` fallback), failed window moves, monitor migrations, shell-resolution problems and update-check outcomes. The file is UTF-8, append-only, and rotates once at 256 KB (`quake.log.1`).
 - Right-click the tray icon → **Open log** to read it, or **Copy diagnostics** to copy a report to the clipboard. The report contains the version, AutoHotkey/Windows versions, monitor layout, resolved shell, pane count, config problems and the last 40 log lines, with `%APPDATA%`/`%USERPROFILE%` shortened to tokens so it is safe to paste into a public issue.
 - `TrayTip` notifications are dropped when Windows notifications are off, so the log and the **Config warnings** tray entry are the reliable record — not the toast.
+
+**A pane landed on the wrong monitor after unplugging one**
+- Workspaces are keyed by a monitor fingerprint (the display name), not its ordinal. When a display disappears, its panes migrate to the surviving monitor with the largest overlap, then the nearest centre, then the primary display. The log names the mapping as `display: <old> -> <new>` with the reason.
+
+**The layout did not follow a taskbar/resolution change**
+- The idle watchdog reconciles work areas about once a second; a taskbar move or resolution change retiles within about one second plus the 500 ms display debounce. A DPI-only change that leaves the physical work area unchanged is invisible by design and does not retile.
+
+**A closed pane takes about a second to re-tile**
+- A per-pane `WinWaitClose` watcher normally rebalances immediately; the one-second poll is the backstop. Check `quake.log` for `(event)` lines to see which path handled the close.
 
 ---
 

@@ -274,6 +274,7 @@ if ($entryRemoved) {
 Write-Host "`n📁 Removing installed application files..." -ForegroundColor Yellow
 $artifactFiles = @(
     "quake_alacritty.ahk",
+    "quake_layout.ahk",
     "welcome.ps1",
     "quake_common.ps1",
     "update.ps1",
