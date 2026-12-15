@@ -37,7 +37,7 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
   * Rendered as click-through overlay bars (`+E0x20` / `WS_EX_TRANSPARENT`), so mouse selections pass directly into the terminal without interference.
   * Coordinates are physical pixels: the rounding is pixel-accurate at the moment a layout is computed, and the layout is recomputed within about one second of a work-area change (taskbar move, resolution change). A DPI-only change which leaves the physical work area unchanged does not need a retile.
 * **Auto-Rebalancing & Transitions (`Alt + W` / `Alt + F4`):** Closing any terminal automatically collapses and re-tiles the remaining ones (supported via `Alt + W`, `Alt + F4`, or shell `exit`). Closing a stacked split preserves the remaining terminal on its half-screen column without snapping to full-width visor. Terminal focus is only reclaimed when a pane already owned it, so a pane exiting in a background or hidden visor re-tiles silently instead of pulling you out of whatever app you switched to.
-  * Pane close is detected by a per-pane `WinWaitClose` watcher, with a one-second poll as backstop.
+  * Pane close is detected by a non-blocking per-pane `SetWinEventHook` (`EVENT_OBJECT_DESTROY`) watcher, with a one-second poll as backstop.
   * The watchdog runs at 100 ms only around a spawn/close/display transition and at 1 s when idle; it never activates a pane on a timer.
   * The close transition uses the same table as `Alt + W`, so a stacked split still preserves its column.
 * **Keyboard Pane Navigation (`Alt + Arrows`):** Hop typing focus between splits without touching the mouse, featuring deterministic tie-breaking across asymmetrical master layouts.
@@ -446,7 +446,7 @@ Official release ZIP archives carry build provenance attestations; see [SECURITY
 - The idle watchdog reconciles work areas about once a second; a taskbar move or resolution change retiles within about one second plus the 500 ms display debounce. A DPI-only change that leaves the physical work area unchanged is invisible by design and does not retile.
 
 **A closed pane takes about a second to re-tile**
-- A per-pane `WinWaitClose` watcher normally rebalances immediately; the one-second poll is the backstop. Check `quake.log` for `(event)` lines to see which path handled the close.
+- A non-blocking per-pane `SetWinEventHook` (`EVENT_OBJECT_DESTROY`) watcher normally rebalances immediately; the one-second poll is the backstop. Check `quake.log` for `(event)` lines to see which path handled the close.
 
 ---
 
