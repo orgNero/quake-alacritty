@@ -51,6 +51,7 @@ $requiredExact = @(
     @{ Key = 'selftest.transition_failures'; Value = '0' },
     @{ Key = 'selftest.direction_failures'; Value = '0' },
     @{ Key = 'selftest.pane_watchers'; Value = '1' },
+    @{ Key = 'selftest.workarea_stable'; Value = '1' },
     @{ Key = 'selftest.watchdog_idle_ms'; Value = '1000' },
     @{ Key = 'selftest.watchdog_fast_ms'; Value = '100' }
 )

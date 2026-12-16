@@ -7,6 +7,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+## Fixes
+### Major
+- **`Win + §` no longer locks up or leaves new terminals untiled:** v0.15.0's `WatchPaneClose` scheduled a 1 ms timer that blocked inside `WinWaitClose("ahk_id " hwnd)`. Because AutoHotkey v2 runs pseudo-threads on a single LIFO stack (and `#MaxThreadsPerHotkey` defaults to 1), `WaitForPaneClose` interrupted `ToggleVisor`, `TileAlacritty`, and `WatchdogCheck` mid-flight and froze them until that terminal window was manually closed — silently dropping every further `Win + §` press, stopping the watchdog, and leaving newly spawned panes untiled. Replaced with a non-blocking per-pane Win32 `SetWinEventHook` (`EVENT_OBJECT_DESTROY`, `WINEVENT_OUTOFCONTEXT`) scoped to each pane's `(pid, tid)`, unhooked on close and script exit.
+- **Work-area reconciliation no longer retiles and spams `quake.log` every second:** `GetWorkspace` overwrote `ws.bounds` with full monitor bounds (`MonitorGet`, including the taskbar) on every call, while `ReconcileWorkAreas` compared `ws.bounds` against `MonitorGetWorkArea` (excluding the taskbar). On any display with a taskbar this fired every second forever, rotating `quake.log` and retiling continuously. Work-area caching now lives in a dedicated `ws.workArea` field (updated on workspace creation and `TileAlacritty`, never overwritten by `MonitorGet`), and `ReconcileWorkAreas` retiles without running cross-monitor `SyncMonitorWindows`.
+- **New visors and splits no longer open on the wrong monitor:** `LaunchNewTerminal` and `SpawnSplit` previously pushed the new HWND to the target workspace and then called `TileAlacritty(targetMon)` with `syncWindows := true` without holding `g_LayoutLock`. When Windows spawned Alacritty visibly on the primary monitor, `SyncMonitorWindows` misclassified the brand-new window as user-dragged and ejected it onto the primary display before `MovePane` could place it on the cursor's monitor, and the 1 s `ReconcileWorkAreas` loop could steal untracked spawning windows onto another visible display. Both spawn paths now hold `g_LayoutLock`, deduplicate across workspaces, and tile with `syncWindows := false` before any drag-detection pass runs.
+
+### Minor
+- `OnPaneClosed` resolves a closed pane's workspace dynamically by HWND instead of relying on a key captured at registration time, so monitor swaps (`Alt + Ctrl + Left/Right`), drags, and display changes cannot leave a stale close-handler key.
+- `HandleDisplayChange` now snapshots `oldDescs` before refreshing descriptors and migrates live panes from disconnected (unmatched) workspaces onto the primary display instead of dropping them from `g_Workspaces`.
+- `GetMonitorKey` refreshes `g_MonitorDescriptors` if `MonitorGetName` at that ordinal disagrees with the cached name (e.g. display reordering before `WM_DISPLAYCHANGE` settles).
+
+## Window Management & Multi-Monitor
+- Separated `ws.workArea` (`MonitorGetWorkArea`) from `ws.bounds` (`MonitorGet`) and prevented `GetWorkspace` from clobbering a live `ws.dpi` reading with a stale descriptor value.
+- Internal retile paths (`LaunchNewTerminal`, `SpawnSplit`, `CloseSplit`, `ToggleVisor` show, `OnPaneClosed`, `ReconcileWorkAreas`, `HandleDisplayChange`, `WatchdogCheck`) pass `syncWindows := false` once windows are already synced so tiling one display never steals untracked panes from another.
+
+## Configuration & Tooling
+- `tests/run-workflow-checks.ps1`: replaced the `WinWaitClose(` check with assertions requiring `SetWinEventHook` and forbidding `WinWaitClose(`.
+- `src/quake_alacritty.ahk` / `tests/run-selftest.ps1`: self-test now verifies `SetWinEventHook` callback creation (`pane_watchers=1`) and checks that `GetWorkspace` preserves `ws.workArea` (`workarea_stable=1`).
+- `README.md` / `tests/README.md`: updated watcher documentation to `SetWinEventHook` (`EVENT_OBJECT_DESTROY`).
+
+---
+
 ## [0.15.0] - 2026-12-14
 
 ## Features

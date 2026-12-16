@@ -83,8 +83,11 @@ if (-not (Test-Path -LiteralPath $ahkPath)) {
     $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk not found")
 } else {
     $ahkContent = Get-Content -LiteralPath $ahkPath -Raw
-    if ($ahkContent -notmatch 'WinWaitClose\(') {
-        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'WinWaitClose('")
+    if ($ahkContent -notmatch 'SetWinEventHook') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'SetWinEventHook'")
+    }
+    if ($ahkContent -match 'WinWaitClose\(') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must not contain blocking 'WinWaitClose('")
     }
     if ($ahkContent -notmatch 'g_WATCHDOG_IDLE_MS\s*:=\s*1000') {
         $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'g_WATCHDOG_IDLE_MS := 1000'")
