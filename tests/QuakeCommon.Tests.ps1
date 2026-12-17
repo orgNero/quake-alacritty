@@ -389,7 +389,7 @@ bindings = [
         It 'prepends the managed block to a legacy config preserving every user line' {
             $res = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
             $res.Status | Should -Be 'applied'
-            $res.Content | Should -Match '(?s)^# quake-defaults-schema: 1\n\[general\]\nimport = \["quake-defaults\.toml"\]'
+            $res.Content | Should -Match '(?s)^# quake-defaults-schema: 1\r?\n\[general\]\r?\nimport = \["quake-defaults\.toml"\]'
             $res.Content | Should -Match '# user colors'
             $res.Content | Should -Match 'action = "SpawnNewInstance"'
             $res.Content | Should -Match 'blur = true'
@@ -407,7 +407,7 @@ bindings = [
             $r13 = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.13.3' -TargetDir $script:managedDir
             $r14 = Merge-QuakeAlacrittyManagedImport -Content $r13.Content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
             $r14.Status | Should -Be 'applied'
-            $r14.Content | Should -Match '(?s)^# quake-defaults-schema: 1\n\[general\]\nimport = \["quake-defaults\.toml"\]'
+            $r14.Content | Should -Match '(?s)^# quake-defaults-schema: 1\r?\n\[general\]\r?\nimport = \["quake-defaults\.toml"\]'
             $r14.Content | Should -Not -Match 'C:\\\\Example'
             $r14.Content | Should -Match 'opacity = 0\.80'
             $r14.Content | Should -Match 'action = "SpawnNewInstance"'
@@ -417,8 +417,8 @@ bindings = [
             $r14 = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
             $r13 = Merge-QuakeAlacrittyManagedImport -Content $r14.Content -AlacrittyVersion '0.13.3' -TargetDir $script:managedDir
             $r13.Status | Should -Be 'applied'
-            $r13.Content | Should -Match '(?s)^# quake-defaults-schema: 1\nimport = \["C:\\\\Example\\\\Profiles\\\\user\\\\AppData\\\\Roaming\\\\alacritty\\\\quake-defaults\.toml"\]'
-            $r13.Content | Should -Not -Match '(?m)^\[general\]$'
+            $r13.Content | Should -Match '(?s)^# quake-defaults-schema: 1\r?\nimport = \["C:\\\\Example\\\\Profiles\\\\user\\\\AppData\\\\Roaming\\\\alacritty\\\\quake-defaults\.toml"\]'
+            $r13.Content | Should -Not -Match '(?m)^\[general\]\r?$'
             $r13.Content | Should -Match 'opacity = 0\.80'
         }
 

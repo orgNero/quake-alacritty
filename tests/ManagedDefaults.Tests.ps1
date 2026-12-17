@@ -4,8 +4,8 @@ Describe 'Managed Alacritty defaults' {
         . (Join-Path $script:repoRoot 'src\quake_common.ps1')
         $script:defaultsPath = Join-Path $script:repoRoot 'src\quake-defaults.toml'
         $script:templatePath = Join-Path $script:repoRoot 'src\alacritty.toml'
-        $script:defaultsText = [System.IO.File]::ReadAllText($script:defaultsPath)
-        $script:templateText = [System.IO.File]::ReadAllText($script:templatePath)
+        $script:defaultsText = ([System.IO.File]::ReadAllText($script:defaultsPath)) -replace "`r`n", "`n"
+        $script:templateText = ([System.IO.File]::ReadAllText($script:templatePath)) -replace "`r`n", "`n"
     }
 
     Context 'Shipped quake-defaults.toml' {

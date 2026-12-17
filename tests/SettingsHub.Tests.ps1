@@ -2,7 +2,7 @@ Describe 'Settings Hub (IDEA-005 Phase 1)' {
     BeforeAll {
         $script:repoRoot = Split-Path $PSScriptRoot -Parent
         $script:ahk = Get-Content -Path (Join-Path $script:repoRoot 'src\quake_alacritty.ahk') -Raw -Encoding UTF8
-        $script:configIni = Get-Content -Path (Join-Path $script:repoRoot 'src\config.ini') -Raw -Encoding UTF8
+        $script:configIni = (Get-Content -Path (Join-Path $script:repoRoot 'src\config.ini') -Raw -Encoding UTF8) -replace "`r`n", "`n"
         $script:install = Get-Content -Path (Join-Path $script:repoRoot 'src\install.ps1') -Raw -Encoding UTF8
         $script:uninstall = Get-Content -Path (Join-Path $script:repoRoot 'src\uninstall.ps1') -Raw -Encoding UTF8
         $script:readme = Get-Content -Path (Join-Path $script:repoRoot 'README.md') -Raw -Encoding UTF8
