@@ -200,6 +200,41 @@ function Backup-QuakeConfigOnce {
     return $backupPath
 }
 
+# Deploys the factory-reset template copies next to the user configs
+# (config.ini.default / alacritty.toml.default). Refreshed on every run from the
+# shipped templates; the Settings menu resets from these exact byte copies.
+# Kept as one helper so managed-defaults integration can supply the
+# version-aware alacritty.toml content without refactoring Step 5.
+function Update-QuakeDefaultConfigCopies {
+    param(
+        [string]$SourceDir,
+        [string]$TargetDir
+    )
+
+    $copies = @(
+        @{ Source = "config.ini"; Destination = "config.ini.default" },
+        @{ Source = "alacritty.toml"; Destination = "alacritty.toml.default" }
+    )
+    foreach ($copy in $copies) {
+        $source = Join-Path $SourceDir $copy.Source
+        $destination = Join-Path $TargetDir $copy.Destination
+        if (-not (Test-Path $source)) {
+            Write-Warning "  Skipping missing source file: $($copy.Source)"
+            continue
+        }
+        if ($UseSymlinks) {
+            if (Test-ShouldApply "Symlink $($copy.Destination) -> $destination") {
+                if (Test-Path $destination) { Remove-Item $destination -Force }
+                New-Item -ItemType SymbolicLink -Path $destination -Target $source -Force | Out-Null
+                Write-Host "  [Link] $($copy.Destination) -> $destination" -ForegroundColor Green
+            }
+        } elseif (Test-ShouldApply "Copy $($copy.Destination) -> $destination") {
+            Copy-Item -Path $source -Destination $destination -Force
+            Write-Host "  [Copy] $($copy.Destination) -> $destination" -ForegroundColor Green
+        }
+    }
+}
+
 function Set-QuakeTomlShellBlock {
     param(
         [string]$Content,
@@ -852,6 +887,8 @@ foreach ($file in $appFiles) {
         Write-Host "  [Copy] $file -> $destination" -ForegroundColor Green
     }
 }
+
+Update-QuakeDefaultConfigCopies -SourceDir $SourceDir -TargetDir $TargetDir
 
 # A stale update-check cache would keep advertising the version we just deployed.
 $updateCachePath = Join-Path $TargetDir ".update-check.json"

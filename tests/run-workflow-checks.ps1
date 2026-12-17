@@ -122,6 +122,24 @@ if (-not (Test-Path -LiteralPath $ahkPath)) {
     if ($ahkContent -notmatch 'g_ToolWindowMeta') {
         $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'g_ToolWindowMeta'")
     }
+    if ($ahkContent -notmatch 'ShowSettingsMenu') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'ShowSettingsMenu'")
+    }
+    if ($ahkContent -notmatch 'BuildSettingsMenu') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'BuildSettingsMenu'")
+    }
+    if ($ahkContent -notmatch 'g_KeySettings') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'g_KeySettings'")
+    }
+    if ($ahkContent -notmatch 'FormatConfigBackupPath') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'FormatConfigBackupPath'")
+    }
+    if ($ahkContent -notmatch 'config\.ini\.default') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'config.ini.default'")
+    }
+    if ($ahkContent -notmatch 'alacritty\.toml\.default') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'alacritty.toml.default'")
+    }
 }
 
 if ($failures.Count -gt 0) {

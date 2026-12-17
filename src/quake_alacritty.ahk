@@ -60,6 +60,7 @@ global g_SPATIAL_SORT_TIE_PX    := 60
 
 ; Hotkey mappings (defaults if config is absent or partial)
 global g_KeyToggleVisor     := "#sc029"
+global g_KeySettings        := "!^s"
 global g_KeySplit           := "!Enter"
 global g_KeyShellPicker     := "!+Enter"
 global g_KeyClose           := "!w"
@@ -212,7 +213,7 @@ LoadConfig()
     global g_AlacrittyConfiguredPath
     global g_ConfigWarnings
     global g_TileLayout, g_TwoPaneLayout, g_KeyCycleLayout
-    global g_KeyToggleVisor, g_KeySplit, g_KeyShellPicker, g_KeyClose, g_KeyRetile
+    global g_KeyToggleVisor, g_KeySettings, g_KeySplit, g_KeyShellPicker, g_KeyClose, g_KeyRetile
     global g_KeyFocusLeft, g_KeyFocusRight, g_KeyFocusUp, g_KeyFocusDown
     global g_KeySwapLeft, g_KeySwapRight, g_KeySwapUp, g_KeySwapDown
     global g_KeyRotate, g_KeyMoveVisorLeft, g_KeyMoveVisorRight, g_KeyReload
@@ -344,6 +345,7 @@ LoadConfig()
     ; 4. [Hotkeys]
     try {
         g_KeyToggleVisor := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "ToggleVisor", g_KeyToggleVisor))
+        g_KeySettings    := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "Settings", g_KeySettings))
         g_KeySplit       := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "SplitWindow", g_KeySplit))
         g_KeyClose       := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "CloseWindow", g_KeyClose))
         g_KeyRetile      := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "Retile", g_KeyRetile))
@@ -499,7 +501,7 @@ ShowConfigWarnings()
 ; tray and in quake.log.
 RegisterHotkeys()
 {
-    global g_KeyToggleVisor
+    global g_KeyToggleVisor, g_KeySettings
 
     ; Global visor toggle. The last-resort #sc029 fallback is kept so the visor
     ; stays reachable, but a fallback is a config problem and is reported as one.
@@ -517,6 +519,9 @@ RegisterHotkeys()
     }
     else
         LogWrite("INFO", "binding: Hotkeys.ToggleVisor is empty; toggle disabled")
+
+    ; Global Settings menu popup (kept outside the Alacritty window context).
+    RegisterKey(g_KeySettings, (*) => ShowSettingsMenu(), "Hotkeys.Settings")
 
     ; Context-sensitive hotkeys inside Alacritty
     HotIfWinActive("ahk_exe alacritty.exe")
@@ -3891,6 +3896,236 @@ WatchdogCheck()
     }
 }
 
+; -------------------------------------------------------------
+; Settings menu & config reset helpers (IDEA-005 Phase 1)
+; -------------------------------------------------------------
+; Pure: builds the timestamped backup path installed by the installer policy
+; (<path>.<yyyyMMdd-HHmmss>.bak). Kept separate so Phase 2 can reuse it.
+FormatConfigBackupPath(path, stamp)
+{
+    return path . "." . stamp . ".bak"
+}
+
+; Pure: deployed factory template name for a settings target ("ini" | "toml").
+GetSettingsDefaultTemplateName(kind)
+{
+    if (kind == "ini")
+        return "config.ini.default"
+    if (kind == "toml")
+        return "alacritty.toml.default"
+    return ""
+}
+
+; Resolves the config/template locations without creating or editing anything.
+GetSettingsPaths()
+{
+    global g_ConfigFile
+    appData := EnvGet("APPDATA")
+
+    if (g_ConfigFile != "")
+        iniPath := g_ConfigFile
+    else if (appData != "")
+        iniPath := appData . "\alacritty\config.ini"
+    else
+        iniPath := A_ScriptDir . "\config.ini"
+
+    appDataToml := (appData != "") ? appData . "\alacritty\alacritty.toml" : A_ScriptDir . "\alacritty.toml"
+    localToml := A_ScriptDir . "\alacritty.toml"
+    if FileExist(appDataToml)
+        tomlPath := appDataToml
+    else if FileExist(localToml)
+        tomlPath := localToml
+    else
+        tomlPath := appDataToml
+
+    dir := ""
+    SplitPath(iniPath, &dir)
+    if (StrLen(dir) > 3 && SubStr(dir, -1) == "\")
+        dir := SubStr(dir, 1, StrLen(dir) - 1)
+    separator := (SubStr(dir, -1) == "\") ? "" : "\"
+
+    return {
+        ini: iniPath,
+        toml: tomlPath,
+        dir: dir,
+        iniTemplate: dir . separator . "config.ini.default",
+        tomlTemplate: dir . separator . "alacritty.toml.default"
+    }
+}
+
+; Copies an existing target to a timestamped .bak beside it. Returns
+; {ok, backupPath, error}; a missing target needs no backup and returns ok.
+BackupSettingsFile(path, stamp := "")
+{
+    if !FileExist(path)
+        return { ok: true, backupPath: "", error: "" }
+    if (stamp == "")
+        stamp := FormatTime(, "yyyyMMdd-HHmmss")
+    backupPath := FormatConfigBackupPath(path, stamp)
+    try {
+        FileCopy(path, backupPath, true)
+    } catch as err {
+        LogWrite("WARN", "settings: backup failed for " . path . ": " . err.Message)
+        return { ok: false, backupPath: backupPath, error: err.Message }
+    }
+    LogWrite("INFO", "settings: backup written: " . backupPath)
+    return { ok: true, backupPath: backupPath, error: "" }
+}
+
+; Byte-preserving atomic replace: copy the template next to the target under a
+; PID-suffixed temp name, then move it over the target. Never parses or rewrites
+; the file, so encoding/BOM/CRLF and comments stay intact; a failure removes the
+; temp file and leaves the existing target untouched.
+ReplaceSettingsFileAtomic(target, templatePath)
+{
+    if !FileExist(templatePath)
+        return { ok: false, error: "default template not found: " . templatePath }
+    tempPath := target . ".tmp-" . DllCall("GetCurrentProcessId")
+    try {
+        FileCopy(templatePath, tempPath, true)
+    } catch as err {
+        try {
+            if FileExist(tempPath)
+                FileDelete(tempPath)
+        }
+        LogWrite("WARN", "settings: temp copy failed for " . target . ": " . err.Message)
+        return { ok: false, error: err.Message }
+    }
+    try {
+        FileMove(tempPath, target, true)
+    } catch as err {
+        try {
+            if FileExist(tempPath)
+                FileDelete(tempPath)
+        }
+        LogWrite("WARN", "settings: atomic replace failed for " . target . ": " . err.Message)
+        return { ok: false, error: err.Message }
+    }
+    return { ok: true, error: "" }
+}
+
+; Fresh Settings submenu (tray attaches one instance; hotkey builds its own).
+BuildSettingsMenu()
+{
+    menu := Menu()
+    menu.Add("Open config.ini", (*) => OpenSettingsTarget("ini"))
+    menu.Add("Open alacritty.toml", (*) => OpenSettingsTarget("toml"))
+    menu.Add("Open config folder", (*) => OpenSettingsTarget("folder"))
+    menu.Add()
+    menu.Add("Reload configuration", (*) => Reload())
+    menu.Add()
+    menu.Add("Reset config.ini" . Chr(0x2026), (*) => ResetSettingsConfig("ini"))
+    menu.Add("Reset alacritty.toml" . Chr(0x2026), (*) => ResetSettingsConfig("toml"))
+    return menu
+}
+
+; Transient Settings popup for the global hotkey (Alt + Ctrl + S).
+ShowSettingsMenu()
+{
+    menu := BuildSettingsMenu()
+    try {
+        menu.Show()
+    } finally {
+        try menu.Delete()
+    }
+}
+
+; Opens config.ini, alacritty.toml or the config folder. Never creates or edits a
+; config file: a missing file shows a message instead.
+OpenSettingsTarget(kind)
+{
+    paths := GetSettingsPaths()
+    if (kind == "folder")
+    {
+        try {
+            if !DirExist(paths.dir)
+                DirCreate(paths.dir)
+            Run('explorer.exe "' . paths.dir . '"')
+        } catch as err {
+            LogWrite("WARN", "settings: could not open folder " . paths.dir . ": " . err.Message)
+            MsgBox("Could not open " . paths.dir . ":`n`n" . err.Message, "Quake Alacritty", "Icon!")
+        }
+        return
+    }
+    target := (kind == "toml") ? paths.toml : paths.ini
+    if !FileExist(target)
+    {
+        LogWrite("INFO", "settings: open skipped; file missing: " . target)
+        MsgBox("No " . ((kind == "toml") ? "alacritty.toml" : "config.ini") . " found at:`n`n" . target . "`n`nRe-run the installer to create it, or use Reset from the Settings menu to restore the factory copy.", "Quake Alacritty", "Iconi")
+        return
+    }
+    try Run('notepad.exe "' . target . '"')
+    catch as err {
+        LogWrite("WARN", "settings: could not open " . target . ": " . err.Message)
+        MsgBox("Could not open " . target . ":`n`n" . err.Message, "Quake Alacritty", "Icon!")
+    }
+}
+
+; Confirm, back up, then atomically replace a config from the deployed factory
+; template. Fails closed on a missing template, failed backup or failed replace.
+ResetSettingsConfig(kind)
+{
+    global g_ConfigFile
+    paths := GetSettingsPaths()
+    target := (kind == "toml") ? paths.toml : paths.ini
+    templatePath := (kind == "toml") ? paths.tomlTemplate : paths.iniTemplate
+    displayName := (kind == "toml") ? "alacritty.toml" : "config.ini"
+
+    if !FileExist(templatePath)
+    {
+        LogWrite("WARN", "settings: reset failed; default template missing: " . templatePath)
+        MsgBox("Cannot reset " . displayName . " because its factory template is missing:`n`n" . templatePath . "`n`nRe-run the installer to restore the default templates. No files were changed.", "Quake Alacritty", "Icon!")
+        return
+    }
+
+    stamp := FormatTime(, "yyyyMMdd-HHmmss")
+    backupPath := FormatConfigBackupPath(target, stamp)
+    if (kind == "toml")
+        postReset := "Alacritty live-reloads styling immediately; [terminal.shell] and new-pane shell settings apply only to new panes."
+    else
+        postReset := "The first-run marker will be cleared and Quake Alacritty will reload its configuration."
+    confirmText := "Reset " . target . " to factory defaults?`n`nCurrent file (if present) will be backed up to:`n" . backupPath . "`n`n" . postReset
+    if (MsgBox(confirmText, "Quake Alacritty", "YesNo Default2 Icon?") != "Yes")
+        return
+
+    backup := BackupSettingsFile(target, stamp)
+    if (!backup.ok)
+    {
+        MsgBox("Could not back up " . target . " to:`n`n" . backup.backupPath . "`n`n" . backup.error . "`n`nNo files were changed.", "Quake Alacritty", "Icon!")
+        return
+    }
+
+    replaced := ReplaceSettingsFileAtomic(target, templatePath)
+    if (!replaced.ok)
+    {
+        MsgBox("Could not reset " . target . ":`n`n" . replaced.error . "`n`nThe existing file was left unchanged.", "Quake Alacritty", "Icon!")
+        return
+    }
+
+    backupNote := (backup.backupPath != "") ? backup.backupPath : "none (no previous file)"
+    LogWrite("INFO", "settings: reset " . target . " from " . templatePath . "; backup: " . backupNote)
+
+    if (kind == "toml")
+    {
+        MsgBox("Reset " . target . " to factory defaults.`n`nBackup: " . backupNote . "`n`nAlacritty live-reloads styling automatically. [terminal.shell] and new-pane shell settings apply only to new panes.", "Quake Alacritty", "Iconi")
+        return
+    }
+
+    markerPath := FirstRunMarkerPath()
+    try {
+        if FileExist(markerPath)
+        {
+            FileDelete(markerPath)
+            LogWrite("INFO", "settings: cleared first-run marker " . markerPath)
+        }
+    } catch as err {
+        LogWrite("WARN", "settings: could not clear first-run marker " . markerPath . ": " . err.Message)
+    }
+
+    MsgBox("Reset " . target . " to factory defaults.`n`nBackup: " . backupNote . "`n`nReloading Quake Alacritty now.", "Quake Alacritty", "Iconi")
+    Reload()
+}
+
 ; Configures the system notification area (tray) context menu
 SetupTrayMenu()
 {
@@ -3902,6 +4137,7 @@ SetupTrayMenu()
     tray.Add()
     tray.Add("Report Bug / Request Feature", (*) => Run("https://github.com/orgNero/quake-alacritty/issues/new/choose"))
     tray.Add("Documentation & Shortcuts", (*) => Run("https://github.com/orgNero/quake-alacritty#readme"))
+    tray.Add("Settings", BuildSettingsMenu())
     tray.Add()
     tray.Add("Open log", (*) => OpenLogFile())
     tray.Add("Copy diagnostics", (*) => CopyDiagnostics())
@@ -4130,6 +4366,43 @@ QTaskbarCase(state, name, ok, detail := "")
     }
 }
 
+QSettingsCase(state, name, ok, detail := "")
+{
+    state.cases += 1
+    if (!ok)
+    {
+        state.failures += 1
+        if (state.firstFailure == "")
+            state.firstFailure := name . (detail != "" ? ": " . detail : "")
+    }
+}
+
+; Pure golden cases for the settings path/backup helpers. Runs no file I/O.
+QuakeSettingsSelfTest()
+{
+    state := { cases: 0, failures: 0, firstFailure: "" }
+
+    stamp := "20261217-085500"
+    iniBackup := FormatConfigBackupPath("C:\Users\Jane Doe\AppData\Roaming\alacritty\config.ini", stamp)
+    QSettingsCase(state, "backup path for config.ini with spaces",
+        iniBackup == "C:\Users\Jane Doe\AppData\Roaming\alacritty\config.ini.20261217-085500.bak", iniBackup)
+
+    tomlBackup := FormatConfigBackupPath("C:\Users\Jane Doe\AppData\Roaming\alacritty\alacritty.toml", "20261231-235959")
+    QSettingsCase(state, "backup path for alacritty.toml with spaces",
+        tomlBackup == "C:\Users\Jane Doe\AppData\Roaming\alacritty\alacritty.toml.20261231-235959.bak", tomlBackup)
+
+    QSettingsCase(state, "ini default template name",
+        GetSettingsDefaultTemplateName("ini") == "config.ini.default", GetSettingsDefaultTemplateName("ini"))
+
+    QSettingsCase(state, "toml default template name",
+        GetSettingsDefaultTemplateName("toml") == "alacritty.toml.default", GetSettingsDefaultTemplateName("toml"))
+
+    QSettingsCase(state, "unknown template kind is empty",
+        GetSettingsDefaultTemplateName("other") == "", GetSettingsDefaultTemplateName("other"))
+
+    return { cases: state.cases, failures: state.failures, firstFailure: state.firstFailure }
+}
+
 ; Pure golden cases for the taskbar declutter model: parser defaults/valid/
 ; invalid+warning and extended-style set/clear/preserve/restore/idempotence.
 ; Runs no Win32 calls and writes nothing.
@@ -4294,7 +4567,7 @@ RunSelfTest()
     EmitSelfTest("defaultShell", (resolvedDefaultShell != "") ? resolvedDefaultShell : "legacy")
     EmitSelfTest("profileCount", g_ShellProfiles.Count)
     EmitSelfTest("wslenvMerged", BuildWslEnv(EnvGet("WSLENV")))
-    EmitSelfTest("bindings_total", 18)
+    EmitSelfTest("bindings_total", 19)
     EmitSelfTest("bindingFailures", g_BindingFailures.Length)
     EmitSelfTest("configWarnings", g_ConfigWarnings.Length)
     EmitSelfTest("tileLayout", g_TileLayout)
@@ -4330,6 +4603,12 @@ RunSelfTest()
     EmitSelfTest("taskbar_failures", tb.failures)
     if (tb.failures > 0)
         EmitSelfTest("taskbar_firstFailure", tb.firstFailure)
+
+    st := QuakeSettingsSelfTest()
+    EmitSelfTest("settings_cases", st.cases)
+    EmitSelfTest("settings_failures", st.failures)
+    if (st.failures > 0)
+        EmitSelfTest("settings_firstFailure", st.firstFailure)
 
     descs := GetMonitorDescriptors()
     EmitSelfTest("monitor_count", descs.Length)
@@ -4367,7 +4646,7 @@ RunSelfTest()
 
     EmitSelfTest("workspace_map", 1)
 
-    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && sp.failures == 0 && tb.failures == 0 && descs.Length == MonitorGetCount() && cbOk == 1 && workAreaStable == 1) ? 1 : 0
+    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && sp.failures == 0 && tb.failures == 0 && st.failures == 0 && descs.Length == MonitorGetCount() && cbOk == 1 && workAreaStable == 1) ? 1 : 0
     EmitSelfTest("ok", ok)
 
     ExitApp(ok == 1 ? 0 : 1)

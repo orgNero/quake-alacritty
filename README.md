@@ -47,6 +47,7 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
 * **One-Word Updates (`quake-update`):** `quake-update` checks for a newer release and upgrades a Git clone in place (fast-forward pull + installer), and re-deploys when the clone is already ahead of the installed copy. ZIP installs download the release archive, verify it against the required SHA-256 published in the release notes (refusing any release without one), and run the extracted installer. `quake-update --check` (`-Check` in PowerShell) reports the version without changing anything.
 * **Once-a-Day Update Notice:** When the cached background check has seen a newer published release, terminal startup prints a single line — `⬆ Update available: vX (you have vY). Type 'quake-update'.` — at most once per calendar day. The line comes from the local cache only (no network on launch), `quake-help` shows it while an update is pending, and `QUAKE_SHOW_HELP=none` suppresses startup messages.
 * **Taskbar & Alt-Tab Declutter (`HideFromTaskbar=on`):** Optional tool-window mode removes visor panes from the taskbar and Alt-Tab while keeping the tray icon and every pane as a separate Alacritty window. The extended style is reapplied before every show/move and during work-area reconciliation, focus handoff is unchanged, and disabling the option + reloading (or tray Exit) restores normal entries without closing terminals. Default is `off`.
+* **Settings Menu (`Alt + Ctrl + S` / tray → Settings):** Open `config.ini`, `alacritty.toml` or the config folder, reload configuration, or reset either config to its shipped factory template (confirmation required, timestamped `.bak` backup, atomic byte-preserving replace). The global Settings hotkey is configurable under `[Hotkeys]` (`Settings=!^s`).
 * **Taskbar Awareness:** Respects custom work areas (such as left-docked taskbars) using `MonitorGetWorkArea`.
 
 ---
@@ -56,6 +57,7 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
 | Shortcut | Context | Description |
 | :--- | :--- | :--- |
 | **`Win + §`** | **Global** | Toggle terminal visor (shows on the monitor under the mouse cursor; hiding returns focus to the previous window) |
+| **`Alt + Ctrl + S`** | **Global** | Open the Settings menu (or use tray → **Settings**): open configs/folder, reload, or reset to factory templates with backup |
 | **`Alt + Enter`** | Inside Alacritty | Spawn a new split (inherits the focused pane's non-default shell profile, otherwise the default; auto-tiles 1 → 2 → 3 → 4; 5+ panes split into two equal rows, see above) |
 | **`Alt + Shift + Enter`** | Inside Alacritty | Open the shell picker menu and spawn a new split with the chosen profile (default marked; Esc/cancel spawns nothing) |
 | **`Alt + W`** / **`Alt + F4`** | Inside Alacritty | Close focused split and smoothly rebalance remaining windows |
@@ -201,6 +203,7 @@ Manual fallback: for a clone, `git pull` followed by `.\src\install.ps1`; for a 
    ```
    C:\Users\<YourUsername>\AppData\Roaming\alacritty\
    ```
+   Also copy `config.ini` and `alacritty.toml` to `config.ini.default` and `alacritty.toml.default` beside them if you want the Settings menu's Reset actions available (the installer deploys and refreshes these template copies automatically).
 2. Run `quake_alacritty.ahk` with AutoHotkey v2.
 3. Press **`Win + §`** (or **`` `Win + ` ``** on US ANSI) anywhere to summon your terminal!
 
@@ -267,6 +270,8 @@ HideFromTaskbar=off
 ; Global toggle hotkey (shows / hides visor on monitor under mouse cursor)
 ; #sc029 is Win + § (the key directly under Escape on Swedish/Nordic keyboards)
 ToggleVisor=#sc029
+; Global Settings menu hotkey (opens config/reset/reload popup menu; Alt + Ctrl + S)
+Settings=!^s
 
 ; Window management shortcuts (active while inside Alacritty)
 SplitWindow=!Enter
@@ -312,6 +317,16 @@ Program=cmd.exe
 > Out-of-range or unrecognized values are not silently replaced. A bad `BorderGap`, `VisorHeightPercent`, `MultiMonitorMode`, `ShowHelpOnStart`, `HideFromTaskbar` or `DefaultShell` value (including a `DefaultShell` naming a profile without a `Program`, or a `HideFromTaskbar` value other than `on`/`off`) is reported in a dialog at startup and stays reachable from the tray menu under **Config warnings**; the rest of the file still loads. Hotkey values may carry a trailing `; comment` — text after the first `;` is ignored. A hotkey string that is still invalid binds nothing and is reported at startup (tray tooltip plus the same **Config warnings** entry), and a failed `ToggleVisor` falls back to `#sc029` while saying so. Every config and binding problem is also written to `quake.log`; see **Diagnostics log** below.
 >
 > Values must stay **ASCII**. The file is deployed as UTF-8, but Windows reads INI values through the system ANSI code page (only UTF-16 files are treated as Unicode), so a non-ASCII path such as `C:\Users\José` is not supported. Comments may be UTF-8 — they are never parsed as values.
+
+### Settings Menu (`Alt + Ctrl + S` / tray → Settings)
+
+**Entry points:** the tray menu's **Settings** submenu and the global **`Alt + Ctrl + S`** hotkey (rebindable under `[Hotkeys]` as `Settings=!^s`; an absent key keeps the `!^s` default, and an invalid value is reported as a config/binding warning). Both use the same menu items, in order: `Open config.ini`, `Open alacritty.toml`, `Open config folder`, separator, `Reload configuration`, separator, `Reset config.ini…`, `Reset alacritty.toml…`. The popup opens at the cursor, uses no always-on-top window, never toggles the visor, and cleans up after closing.
+
+- **Open actions never create or edit files.** `Open config.ini` / `Open alacritty.toml` launch Notepad on `%APPDATA%\alacritty\config.ini` (or the active config) and `%APPDATA%\alacritty\alacritty.toml` (falling back to the repository/script copy when it exists); a missing file shows a message naming the path and suggesting a reinstall or Reset. `Open config folder` opens `%APPDATA%\alacritty` in Explorer, creating the folder only if it does not exist. `Reload configuration` is the same in-process reload as tray → **Reload**.
+- **Factory templates:** the installer deploys/refreshes `config.ini.default` and `alacritty.toml.default` beside the live configs on every run (symlinked when `-UseSymlinks` is used) and the uninstaller always removes them, even when you keep your config files. Reset reads these deployed templates rather than embedded defaults, so it matches the installer's factory content. If a template is missing, Reset fails closed: it changes nothing, logs a `WARN` and tells you to re-run the installer.
+- **Reset confirmation and backup:** `Reset config.ini…` / `Reset alacritty.toml…` ask for confirmation (Yes/No, safe default **No**) naming the target file, the backup path and the post-reset effect; **No** aborts. On **Yes**, an existing target is first copied to `<file>.<yyyyMMdd-HHmmss>.bak` (same naming as the installer's `.bak` backups) and its path is logged; if the backup fails, nothing is changed. The template is then copied to `<target>.tmp-<pid>` and atomically moved over the target, preserving encoding/BOM/CRLF and comments byte-for-byte; a failure deletes the temp file and leaves the existing target untouched. Reset never parses or serialises the config and never uses `IniWrite`.
+- **After reset:** `config.ini` restores `FirstRun=true` and clears the `.first-run-consumed` marker (installer parity), then reloads AutoHotkey so the toggle hotkey and all settings rebind. `alacritty.toml` needs no AutoHotkey reload: Alacritty live-reloads styling, while `[terminal.shell]` and new-pane settings (`DefaultShell`/`[Shell:*]`, `StartingDirectory`) apply only to panes opened afterwards.
+- **Roadmap:** this release ships **Phase 1** (entry points, open/reload, safe reset). A curated settings GUI (tabs, hotkey capture, TOML editor, stale-file checks) is **Phase 2** and is not yet shipped; continue using the files or the Settings menu for now.
 
 ### Adjusting Opacity & Blur
 Edit [`alacritty.toml`](src/alacritty.toml):
@@ -410,7 +425,7 @@ HideFromTaskbar=on
 - **Default & effect:** Absent/empty or `off` keeps normal taskbar/Alt-Tab entries; `on` applies `WS_EX_TOOLWINDOW` to each Alacritty pane (and clears `WS_EX_APPWINDOW`). Any other non-empty value logs/raises a config warning and falls back to `off`.
 - **What stays the same:** Every pane remains a separate `alacritty.exe` window with its own shell/profile; layout geometry, DPI/work-area math, click-through seams, focus handoff and the tray icon are unchanged. The tray icon remains the reliable anchor while panes are absent from the taskbar/Alt-Tab.
 - **Deterministic reapply:** The style is applied before each pane is shown and after each successful tile move (`TileAlacritty`), covering spawn, show/hide, `Alt + R` / `Alt + L`, close rebalance, display change, startup and work-area retiles; `ReconcileWorkAreas` also re-applies it to visible tracked panes after a dropped style (for example an Alacritty config reload or a DPI-only change). Steady state is a single style read with no Win32 write. Repeated drops are logged as `taskbar: re-applied WS_EX_TOOLWINDOW to pane <hwnd> (<n>x)` in `quake.log`.
-- **Recovery route:** The global toggle hotkey (`Win + §`) still enumerates styled panes and re-tiles them onto the work area (including a pane left off-screen); tray → **Reload** (or `Alt + Ctrl + R`) reverts panes and re-applies the current config; set `HideFromTaskbar=off` and reload to restore normal taskbar/Alt-Tab entries without restarting terminals, and tray → **Exit** also reverts styles on exit. A dedicated Settings hub for this toggle is planned in IDEA-005; until then edit `config.ini` and reload.
+- **Recovery route:** The global toggle hotkey (`Win + §`) still enumerates styled panes and re-tiles them onto the work area (including a pane left off-screen); tray → **Reload** (or `Alt + Ctrl + R`) reverts panes and re-applies the current config; set `HideFromTaskbar=off` and reload to restore normal taskbar/Alt-Tab entries without restarting terminals, and tray → **Exit** also reverts styles on exit. The IDEA-005 Phase 1 Settings menu opens `config.ini` and can reset/reload it, but does not toggle `HideFromTaskbar` yet; edit `config.ini` and reload for now.
 - **Trade-off:** While `HideFromTaskbar=on`, panes intentionally have no taskbar buttons and no Alt-Tab entries — switch to them with `Win + §` or the tray menu. Tray diagnostics report `Taskbar: HideFromTaskbar=...; styled panes=N`.
 
 ---
@@ -433,7 +448,7 @@ The uninstaller:
 - Removes the Windows Startup shortcut.
 - Removes the per-user "Installed Apps" registry entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QuakeAlacritty`).
 - Cleans up the `quake-help`, `quake-env` and `quake-update` commands from your PowerShell `$PROFILE` and Git Bash `~/.bashrc`.
-- Removes deployed application files and installer artifacts (`.install-state.json`, `.update-check.json`, `.update-notice`, `.first-run-consumed`, `quake.log`, `quake.log.1`, `VERSION`, `CONFIG_SCHEMA`, `quake_common.ps1`, `update.ps1`, `update-check.ps1`) while giving you the option to keep or delete your custom configuration files (`config.ini` and `alacritty.toml`). Choosing to delete the configuration also removes the timestamped `.bak` backups and the now-empty install folder.
+- Removes deployed application files and installer artifacts (`.install-state.json`, `.update-check.json`, `.update-notice`, `.first-run-consumed`, `quake.log`, `quake.log.1`, `VERSION`, `CONFIG_SCHEMA`, `config.ini.default`, `alacritty.toml.default`, `quake_common.ps1`, `update.ps1`, `update-check.ps1`) while giving you the option to keep or delete your custom configuration files (`config.ini` and `alacritty.toml`). The `.default` factory templates are always removed, even when you keep your configs. Choosing to delete the configuration also removes the timestamped `.bak` backups and the now-empty install folder.
 
 > **Hidden panes keep running.** The visor hides terminal windows instead of closing them, so a pane you have not opened in days can still hold a shell. Uninstalling removes the manager and its files, but those shells persist until you close or reboot. Run `Get-Process alacritty` afterwards to confirm nothing is left over.
 
@@ -441,7 +456,7 @@ The uninstaller:
 
 ### Development & Tests
 
-The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition, direction, shell-profile and taskbar-declutter vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction, 8 profile, 6 taskbar cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
+The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition, direction, shell-profile, taskbar-declutter and settings-hub vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction, 8 profile, 6 taskbar, 4 settings cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
 
 Official release ZIP archives carry build provenance attestations; see [SECURITY.md#build-provenance](SECURITY.md#build-provenance) for verification using `gh attestation verify`.
 

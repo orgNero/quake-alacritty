@@ -52,6 +52,7 @@ $requiredExact = @(
     @{ Key = 'selftest.direction_failures'; Value = '0' },
     @{ Key = 'selftest.profile_failures'; Value = '0' },
     @{ Key = 'selftest.taskbar_failures'; Value = '0' },
+    @{ Key = 'selftest.settings_failures'; Value = '0' },
     @{ Key = 'selftest.pane_watchers'; Value = '1' },
     @{ Key = 'selftest.workarea_stable'; Value = '1' },
     @{ Key = 'selftest.watchdog_idle_ms'; Value = '1000' },
@@ -87,7 +88,8 @@ $floorChecks = @(
     @{ Key = 'selftest.transition_cases'; Floor = 13 },
     @{ Key = 'selftest.direction_cases'; Floor = 14 },
     @{ Key = 'selftest.profile_cases'; Floor = 8 },
-    @{ Key = 'selftest.taskbar_cases'; Floor = 6 }
+    @{ Key = 'selftest.taskbar_cases'; Floor = 6 },
+    @{ Key = 'selftest.settings_cases'; Floor = 4 }
 )
 
 foreach ($fc in $floorChecks) {
