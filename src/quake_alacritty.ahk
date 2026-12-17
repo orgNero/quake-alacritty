@@ -2556,7 +2556,7 @@ ShowShellPicker()
     defaultId := ResolveEffectiveProfileId(g_ShellProfiles, g_DefaultShell)
     focused := WinActive("A")
 
-    menu := Menu()
+    pickerMenu := Menu()
     state := { selected: false }
     added := 0
     for id in ["powershell", "wsl", "gitbash", "cmd"]
@@ -2573,10 +2573,10 @@ ShowShellPicker()
             label := id
         if (id == defaultId)
             label .= " (default)"
-        menu.Add(label, SelectShellMenuItem.Bind(id, state))
+        pickerMenu.Add(label, SelectShellMenuItem.Bind(id, state))
         added++
         if (id == defaultId)
-            try menu.Default := added
+            try pickerMenu.Default := added
     }
     if (added == 0)
         return
@@ -2596,11 +2596,11 @@ ShowShellPicker()
 
     try {
         if (havePos)
-            menu.Show(, , showX, showY)
+            pickerMenu.Show(, , showX, showY)
         else
-            menu.Show()
+            pickerMenu.Show()
     } finally {
-        try menu.Delete()
+        try pickerMenu.Delete()
     }
 
     if (!state.selected && focused && WinExist("ahk_id " focused) && WinActive("A") != focused)
@@ -4007,26 +4007,26 @@ ReplaceSettingsFileAtomic(target, templatePath)
 ; Fresh Settings submenu (tray attaches one instance; hotkey builds its own).
 BuildSettingsMenu()
 {
-    menu := Menu()
-    menu.Add("Open config.ini", (*) => OpenSettingsTarget("ini"))
-    menu.Add("Open alacritty.toml", (*) => OpenSettingsTarget("toml"))
-    menu.Add("Open config folder", (*) => OpenSettingsTarget("folder"))
-    menu.Add()
-    menu.Add("Reload configuration", (*) => Reload())
-    menu.Add()
-    menu.Add("Reset config.ini" . Chr(0x2026), (*) => ResetSettingsConfig("ini"))
-    menu.Add("Reset alacritty.toml" . Chr(0x2026), (*) => ResetSettingsConfig("toml"))
-    return menu
+    settingsMenu := Menu()
+    settingsMenu.Add("Open config.ini", (*) => OpenSettingsTarget("ini"))
+    settingsMenu.Add("Open alacritty.toml", (*) => OpenSettingsTarget("toml"))
+    settingsMenu.Add("Open config folder", (*) => OpenSettingsTarget("folder"))
+    settingsMenu.Add()
+    settingsMenu.Add("Reload configuration", (*) => Reload())
+    settingsMenu.Add()
+    settingsMenu.Add("Reset config.ini" . Chr(0x2026), (*) => ResetSettingsConfig("ini"))
+    settingsMenu.Add("Reset alacritty.toml" . Chr(0x2026), (*) => ResetSettingsConfig("toml"))
+    return settingsMenu
 }
 
 ; Transient Settings popup for the global hotkey (Alt + Ctrl + S).
 ShowSettingsMenu()
 {
-    menu := BuildSettingsMenu()
+    popupMenu := BuildSettingsMenu()
     try {
-        menu.Show()
+        popupMenu.Show()
     } finally {
-        try menu.Delete()
+        try popupMenu.Delete()
     }
 }
 

@@ -7,6 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [0.16.1] - 2026-12-17
+
+## Fixes
+### Major
+- **Startup error after updating to v0.16.0:** `BuildSettingsMenu()` and `ShowShellPicker()` named their local menu variable `menu`, which shadows the built-in AutoHotkey v2 `Menu` class; evaluating `menu := Menu()` raised "This local variable has not been assigned a value" during `SetupTrayMenu()` and broke the Settings submenu and the `Alt + Shift + Enter` shell picker. Renamed the locals to `settingsMenu`, `popupMenu` and `pickerMenu`; added a workflow check forbidding a local variable named `menu` bound to `Menu()`.
+
+## Configuration & Tooling
+- `tests/SettingsHub.Tests.ps1` / `tests/run-workflow-checks.ps1`: updated menu wiring assertions to the renamed variables and added the Menu-class shadowing guard.
+
+---
+
 ## [0.16.0] - 2026-12-17
 
 ## Features

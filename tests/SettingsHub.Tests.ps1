@@ -82,7 +82,7 @@ Describe 'Settings Hub (IDEA-005 Phase 1)' {
                 $last = $index
             }
             $body | Should -Match 'Chr\(0x2026\)'
-            $body | Should -Match 'menu\.Add\(\)'
+            $body | Should -Match 'settingsMenu\.Add\(\)'
         }
 
         It 'attaches a Settings submenu to the tray without changing existing entries' {
@@ -96,8 +96,8 @@ Describe 'Settings Hub (IDEA-005 Phase 1)' {
         It 'cleans up the transient popup menu in finally' {
             $show = [regex]::Match($script:ahk, '(?ms)ShowSettingsMenu\(\)\s*\{(.*?)\n\}').Groups[1].Value
             $show | Should -Match 'BuildSettingsMenu\(\)'
-            $show | Should -Match 'menu\.Show\(\)'
-            $show | Should -Match '(?s)finally\s*\{.*menu\.Delete\(\)'
+            $show | Should -Match 'popupMenu\.Show\(\)'
+            $show | Should -Match '(?s)finally\s*\{.*popupMenu\.Delete\(\)'
         }
 
         It 'ships pure settings self-test vectors' {

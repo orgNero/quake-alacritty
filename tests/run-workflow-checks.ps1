@@ -143,6 +143,9 @@ if (-not (Test-Path -LiteralPath $ahkPath)) {
     if ($ahkContent -notmatch 'alacritty\.toml\.default') {
         $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'alacritty.toml.default'")
     }
+    if ($ahkContent -match '(?m)^\s*menu\s*:=\s*Menu\(\)') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must not bind a local variable named 'menu' (shadowing the Menu class)")
+    }
 }
 
 if ($failures.Count -gt 0) {
