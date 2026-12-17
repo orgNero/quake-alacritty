@@ -61,8 +61,8 @@ Describe 'Windows 10 compatibility' {
             $script:testsReadmeText | Should -Match 'uninstall'
         }
 
-        It 'mentions Windows 10 compatibility in the Unreleased changelog block' {
-            $unreleasedStart = $script:changelogText.IndexOf('## [Unreleased]')
+        It 'mentions Windows 10 compatibility in the v0.16.0 changelog block' {
+            $unreleasedStart = $script:changelogText.IndexOf('## [0.16.0] - 2026-12-17')
             $lastRelease = $script:changelogText.IndexOf('## [0.15.1]')
             $unreleasedStart | Should -BeGreaterThan -1
             $lastRelease | Should -BeGreaterThan $unreleasedStart

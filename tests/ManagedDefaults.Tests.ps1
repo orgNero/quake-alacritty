@@ -113,12 +113,12 @@ Describe 'Managed Alacritty defaults' {
             $readmeText | Should -Not -Match '(?i)blur\s*=\s*true'
         }
 
-        It 'has an Unreleased changelog block and updated test docs' {
+        It 'has a v0.16.0 changelog block and updated test docs' {
             $changelogText = [System.IO.File]::ReadAllText((Join-Path $script:repoRoot 'CHANGELOG.md'))
-            $unreleasedIndex = $changelogText.IndexOf('## [Unreleased]')
-            $lastReleaseIndex = $changelogText.IndexOf('## [0.15.1]')
-            $unreleasedIndex | Should -BeGreaterThan -1
-            $unreleasedIndex | Should -BeLessThan $lastReleaseIndex
+            $releaseIndex = $changelogText.IndexOf('## [0.16.0] - 2026-12-17')
+            $previousReleaseIndex = $changelogText.IndexOf('## [0.15.1]')
+            $releaseIndex | Should -BeGreaterThan -1
+            $releaseIndex | Should -BeLessThan $previousReleaseIndex
             $changelogText | Should -Match 'quake-defaults\.toml'
 
             $testDocs = [System.IO.File]::ReadAllText((Join-Path $script:repoRoot 'tests\README.md'))

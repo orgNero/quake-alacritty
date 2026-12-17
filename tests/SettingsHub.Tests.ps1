@@ -139,8 +139,8 @@ Describe 'Settings Hub (IDEA-005 Phase 1)' {
             $script:readme | Should -Not -Match 'planned in IDEA-005'
         }
 
-        It 'CHANGELOG Unreleased records Settings menu and config tooling' {
-            $unreleased = [regex]::Match($script:changelog, '(?ms)## \[Unreleased\](.*?)\n---').Groups[1].Value
+        It 'CHANGELOG v0.16.0 records Settings menu and config tooling' {
+            $unreleased = [regex]::Match($script:changelog, '(?ms)## \[0\.16\.0\](.*?)\n---').Groups[1].Value
             $unreleased | Should -Match 'IDEA-005'
             $unreleased | Should -Match 'Settings'
         }
