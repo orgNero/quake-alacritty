@@ -55,6 +55,9 @@ if (-not (Test-Path -LiteralPath $releasePath)) {
     if (-not $sourceFilesMatch.Success -or $sourceFilesMatch.Groups[1].Value -notmatch "'quake_layout\.ahk'") {
         $failures.Add("WORKFLOW_CHECK_FAIL: release.yml `$sourceFiles must contain 'quake_layout.ahk'")
     }
+    if (-not $sourceFilesMatch.Success -or $sourceFilesMatch.Groups[1].Value -notmatch "'quake-defaults\.toml'") {
+        $failures.Add("WORKFLOW_CHECK_FAIL: release.yml `$sourceFiles must contain 'quake-defaults.toml'")
+    }
 
     $rootFilesMatch = [regex]::Match($releaseContent, '(?ms)\$rootFiles\s*=\s*@\((.*?)\)')
     if ($rootFilesMatch.Success -and $rootFilesMatch.Groups[1].Value -match 'tests') {

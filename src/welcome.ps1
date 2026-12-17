@@ -289,8 +289,21 @@ function global:Show-QuakeCheatsheet {
 function global:Show-QuakeEnvironment {
     param([switch]$NoClip)
 
-    $o = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue)
-    $winVer = if ($o -and $o.DisplayVersion) { "Windows 11 $($o.DisplayVersion) (Build $($o.CurrentBuild))" } else { "Windows 11" }
+    if (-not (Get-Command Get-QuakeWindowsInfo -ErrorAction SilentlyContinue)) {
+        try {
+            $commonPath = Join-Path $PSScriptRoot "quake_common.ps1"
+            if (Test-Path -LiteralPath $commonPath) { . $commonPath }
+        } catch { }
+    }
+
+    $winVer = "Unknown"
+    try {
+        if (Get-Command Get-QuakeWindowsInfo -ErrorAction SilentlyContinue) {
+            $wi = Get-QuakeWindowsInfo
+            $osLabel = if ($wi.DisplayVersion) { "$($wi.OSName) $($wi.DisplayVersion)" } else { $wi.OSName }
+            $winVer = "$osLabel (Build $($wi.Build))"
+        }
+    } catch { $winVer = "Unknown" }
 
     $ahk = @(
         "AutoHotkey64.exe",

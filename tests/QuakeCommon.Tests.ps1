@@ -189,6 +189,93 @@ Key1 = 1
             $state = Read-QuakeInstallState -TargetDir $missingDir
             $state | Should -BeNullOrEmpty
         }
+
+        It 'round-trips osName, osBuild and osUBR and preserves them when a later call omits them' {
+            $testDir = Join-Path $script:tempRoot 'state-os-roundtrip'
+            New-Item -ItemType Directory -Path $testDir -Force | Out-Null
+            Write-QuakeInstallState -TargetDir $testDir -Version '0.16.0' -ConfigSchema 2 -GitCommit 'abcdef12' -Shell 'pwsh' -Layout 'quad' -OSName 'Windows 11' -OSBuild 22631 -OSUBR 1
+            $state = Read-QuakeInstallState -TargetDir $testDir
+            $state.osName | Should -Be 'Windows 11'
+            $state.osBuild | Should -Be 22631
+            $state.osUBR | Should -Be 1
+
+            Write-QuakeInstallState -TargetDir $testDir -Version '0.16.1' -ConfigSchema 2 -GitCommit '12345678' -Shell 'pwsh' -Layout 'quad'
+            $rewritten = Read-QuakeInstallState -TargetDir $testDir
+            $rewritten.version | Should -Be '0.16.1'
+            $rewritten.osName | Should -Be 'Windows 11'
+            $rewritten.osBuild | Should -Be 22631
+            $rewritten.osUBR | Should -Be 1
+        }
+    }
+
+    Context 'Get-QuakeWindowsInfo' {
+        It 'reports Windows 11 for build 22631 and 26100' {
+            $w11 = Get-QuakeWindowsInfo -CurrentBuild 22631 -UBR 1 -DisplayVersion '23H2' -Architecture 'AMD64' -WingetAvailable $true
+            $w11.OSName | Should -Be 'Windows 11'
+            $w11.CurrentBuild | Should -Be 22631
+            $w11.UBR | Should -Be 1
+            $w11.Build | Should -Be '22631.1'
+            $w11.DisplayVersion | Should -Be '23H2'
+            $w11.ConPtySupported | Should -BeTrue
+            $w11.HasWinget | Should -BeTrue
+            $w11.CanRunAlacritty | Should -BeTrue
+
+            $w11New = Get-QuakeWindowsInfo -CurrentBuild 26100 -UBR 0 -DisplayVersion '24H2' -Architecture 'AMD64' -WingetAvailable $true
+            $w11New.OSName | Should -Be 'Windows 11'
+            $w11New.Build | Should -Be '26100'
+            $w11New.ConPtySupported | Should -BeTrue
+        }
+
+        It 'reports Windows 10 for build 19045 (22H2)' {
+            $w10 = Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 1234 -DisplayVersion '22H2' -Architecture 'AMD64' -WingetAvailable $false
+            $w10.OSName | Should -Be 'Windows 10'
+            $w10.Build | Should -Be '19045.1234'
+            $w10.DisplayVersion | Should -Be '22H2'
+            $w10.ConPtySupported | Should -BeTrue
+            $w10.HasWinget | Should -BeFalse
+            $w10.CanRunAlacritty | Should -BeTrue
+        }
+
+        It 'uses the build boundary 22000 for Windows 11 and 21999 for Windows 10' {
+            (Get-QuakeWindowsInfo -CurrentBuild 22000 -UBR 0 -DisplayVersion '21H2' -Architecture 'AMD64' -WingetAvailable $true).OSName | Should -Be 'Windows 11'
+            (Get-QuakeWindowsInfo -CurrentBuild 21999 -UBR 0 -DisplayVersion '2009' -Architecture 'AMD64' -WingetAvailable $true).OSName | Should -Be 'Windows 10'
+        }
+
+        It 'uses the ConPTY floor 17763 and rejects 17762' {
+            $floor = Get-QuakeWindowsInfo -CurrentBuild 17763 -UBR 0 -DisplayVersion '1809' -Architecture 'AMD64' -WingetAvailable $true
+            $floor.ConPtySupported | Should -BeTrue
+            $floor.CanRunAlacritty | Should -BeTrue
+
+            $below = Get-QuakeWindowsInfo -CurrentBuild 17762 -UBR 0 -DisplayVersion '1809' -Architecture 'AMD64' -WingetAvailable $true
+            $below.ConPtySupported | Should -BeFalse
+            $below.CanRunAlacritty | Should -BeFalse
+        }
+
+        It 'rejects 32-bit architectures and accepts AMD64/ARM64' {
+            $x86 = Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'x86' -WingetAvailable $true
+            $x86.Architecture | Should -Be 'X86'
+            $x86.CanRunAlacritty | Should -BeFalse
+
+            $arm = Get-QuakeWindowsInfo -CurrentBuild 22631 -UBR 0 -DisplayVersion '23H2' -Architecture 'arm64' -WingetAvailable $true
+            $arm.Architecture | Should -Be 'ARM64'
+            $arm.CanRunAlacritty | Should -BeTrue
+
+            $unknown = Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'Unknown' -WingetAvailable $true
+            $unknown.CanRunAlacritty | Should -BeFalse
+        }
+
+        It 'reports winget availability from the injected value' {
+            (Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'AMD64' -WingetAvailable $true).HasWinget | Should -BeTrue
+            (Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'AMD64' -WingetAvailable $false).HasWinget | Should -BeFalse
+        }
+
+        It 'probes the live host and returns a valid OS name and positive build' {
+            $live = Get-QuakeWindowsInfo
+            $live.OSName | Should -Match '^Windows (10|11)$'
+            $live.CurrentBuild | Should -BeGreaterThan 0
+            $live.Build | Should -Match '^\d+'
+            $live.Architecture | Should -Not -BeNullOrEmpty
+        }
     }
 
     Context 'Version and schema discovery' {
@@ -237,6 +324,222 @@ Key1 = 1
                 $env:LOCALAPPDATA = $savedLocal
                 $env:ProgramFiles = $savedProg
             }
+        }
+    }
+
+    Context 'Managed Alacritty defaults import block' {
+        It 'emits the [general] import block for Alacritty 0.14+ and unknown versions' {
+            $modern = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.14.0' -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $modern.Status | Should -Be 'import'
+            $modern.Form | Should -Be 'general'
+            $modern.Block | Should -Match '(?m)^# quake-defaults-schema: 1$'
+            $modern.Block | Should -Match '(?m)^\[general\]$'
+            $modern.Block | Should -Match '(?m)^import = \["quake-defaults\.toml"\]$'
+
+            $unknown = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion $null -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $unknown.Status | Should -Be 'import'
+            $unknown.Form | Should -Be 'general'
+            $unknown.Block | Should -Be $modern.Block
+
+            $unparseable = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion 'dev-build' -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $unparseable.Form | Should -Be 'general'
+        }
+
+        It 'emits a top-level absolute escaped import path for Alacritty 0.13.x' {
+            $dir = 'C:\Users\tester\AppData\Roaming\alacritty'
+            $legacy = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.13.3' -TargetDir $dir
+            $legacy.Status | Should -Be 'import'
+            $legacy.Form | Should -Be 'top-level'
+            $legacy.Block.Contains('import = ["C:\\Users\\tester\\AppData\\Roaming\\alacritty\\quake-defaults.toml"]') | Should -BeTrue
+            $legacy.Block | Should -Not -Match '\[general\]'
+        }
+
+        It 'returns unsupported with the clipboard-binding snippet below 0.13' {
+            $old = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.12.9' -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $old.Status | Should -Be 'unsupported'
+            $old.Form | Should -Be 'none'
+            $old.Block | Should -Be ''
+            $old.Snippet | Should -Match '\[keyboard\]'
+            $old.Snippet | Should -Match 'key = "Insert", mods = "Control", action = "Copy"'
+            $old.Snippet | Should -Match 'key = "Insert", mods = "Shift", action = "Paste"'
+        }
+    }
+
+    Context 'Merge-QuakeAlacrittyManagedImport' {
+        BeforeAll {
+            $script:managedDir = 'C:\Users\tester\AppData\Roaming\alacritty'
+            $script:legacyToml = @'
+# My legacy config
+[window]
+opacity = 0.80
+decorations = "None"
+blur = true
+
+# user colors
+[colors.primary]
+background = "#1e1e2e"
+
+[keyboard]
+bindings = [
+  { key = "T", mods = "Control|Shift", action = "SpawnNewInstance" },
+]
+'@
+        }
+
+        It 'prepends the managed block to a legacy config preserving every user line' {
+            $res = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'applied'
+            $res.Content | Should -Match '(?s)^# quake-defaults-schema: 1\n\[general\]\nimport = \["quake-defaults\.toml"\]'
+            $res.Content | Should -Match '# user colors'
+            $res.Content | Should -Match 'action = "SpawnNewInstance"'
+            $res.Content | Should -Match 'blur = true'
+            $res.Content.EndsWith($script:legacyToml) | Should -BeTrue
+        }
+
+        It 'is idempotent when rerun with the same version form' {
+            $first = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $second = Merge-QuakeAlacrittyManagedImport -Content $first.Content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $second.Status | Should -Be 'unchanged'
+            $second.Content | Should -Be $first.Content
+        }
+
+        It 'replaces a 0.13 top-level block when switching to 0.14 syntax' {
+            $r13 = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.13.3' -TargetDir $script:managedDir
+            $r14 = Merge-QuakeAlacrittyManagedImport -Content $r13.Content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $r14.Status | Should -Be 'applied'
+            $r14.Content | Should -Match '(?s)^# quake-defaults-schema: 1\n\[general\]\nimport = \["quake-defaults\.toml"\]'
+            $r14.Content | Should -Not -Match 'C:\\\\Users'
+            $r14.Content | Should -Match 'opacity = 0\.80'
+            $r14.Content | Should -Match 'action = "SpawnNewInstance"'
+        }
+
+        It 'replaces a 0.14 block when switching to 0.13 syntax' {
+            $r14 = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $r13 = Merge-QuakeAlacrittyManagedImport -Content $r14.Content -AlacrittyVersion '0.13.3' -TargetDir $script:managedDir
+            $r13.Status | Should -Be 'applied'
+            $r13.Content | Should -Match '(?s)^# quake-defaults-schema: 1\nimport = \["C:\\\\Users\\\\tester\\\\AppData\\\\Roaming\\\\alacritty\\\\quake-defaults\.toml"\]'
+            $r13.Content | Should -Not -Match '(?m)^\[general\]$'
+            $r13.Content | Should -Match 'opacity = 0\.80'
+        }
+
+        It 'inserts into a single existing [general] table instead of adding a header' {
+            $content = "[general]`r`n`r`n# keep`nfont_size = 12`n`r`n[window]`r`nopacity = 0.5`r`n"
+            $res = Merge-QuakeAlacrittyManagedImport -Content $content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'applied'
+            ([regex]::Matches($res.Content, '(?m)^\[general\]')).Count | Should -Be 1
+            $res.Content | Should -Match "(?m)^\[general\]\r?\n# quake-defaults-schema: 1\r?\nimport = \[`"quake-defaults\.toml`"\]"
+            $res.Content | Should -Match 'font_size = 12'
+            $res.Content | Should -Match 'opacity = 0\.5'
+        }
+
+        It 'preserves CRLF and BOM' {
+            $content = [string][char]0xFEFF + "[window]`r`nopacity = 0.7`r`n"
+            $res = Merge-QuakeAlacrittyManagedImport -Content $content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'applied'
+            ([int]$res.Content[0]) | Should -Be 0xFEFF
+            $res.Content.Contains("`r`n") | Should -BeTrue
+            ($res.Content -replace "`r`n", '') | Should -Not -Match "`n"
+        }
+
+        It 'fails unsafe on an existing import key' {
+            $content = "[general]`nimport = [`"other.toml`"]`n`n[window]`nopacity = 0.5`n"
+            $res = Merge-QuakeAlacrittyManagedImport -Content $content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'unsafe'
+            $res.Content | Should -Be $content
+            $res.Snippet | Should -Match 'import = \["quake-defaults\.toml"\]'
+        }
+
+        It 'fails unsafe on duplicate [general] tables' {
+            $content = "[general]`nfoo = 1`n`n[general]`nbar = 2`n"
+            $res = Merge-QuakeAlacrittyManagedImport -Content $content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'unsafe'
+            $res.Content | Should -Be $content
+        }
+
+        It 'fails unsafe on an existing top-level import for 0.13' {
+            $content = "import = [`"other.toml`"]`n`n[window]`nopacity = 0.5`n"
+            $res = Merge-QuakeAlacrittyManagedImport -Content $content -AlacrittyVersion '0.13.3' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'unsafe'
+            $res.Content | Should -Be $content
+        }
+
+        It 'fails unsafe when a marker lacks its expected import' {
+            $content = "# quake-defaults-schema: 1`n[window]`nopacity = 0.7`n"
+            $res = Merge-QuakeAlacrittyManagedImport -Content $content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'unsafe'
+            $res.Content | Should -Be $content
+
+            $wrong = "# quake-defaults-schema: 1`nimport = [`"other.toml`"]`n`n[window]`n"
+            $resWrong = Merge-QuakeAlacrittyManagedImport -Content $wrong -AlacrittyVersion '0.13.3' -TargetDir $script:managedDir
+            $resWrong.Status | Should -Be 'unsafe'
+            $resWrong.Content | Should -Be $wrong
+        }
+
+        It 'fails unsafe when prepending [general] would capture top-level user keys' {
+            $content = "font_size = 12`n`n[window]`nopacity = 0.5`n"
+            $res = Merge-QuakeAlacrittyManagedImport -Content $content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'unsafe'
+            $res.Content | Should -Be $content
+        }
+
+        It 'returns unsupported below 0.13 without changing content' {
+            $res = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.12.9' -TargetDir $script:managedDir
+            $res.Status | Should -Be 'unsupported'
+            $res.Content | Should -Be $script:legacyToml
+            $res.Snippet | Should -Match '\[keyboard\]'
+        }
+    }
+
+    Context 'Remove-QuakeAlacrittyManagedImport' {
+        BeforeAll {
+            $script:removeDir = 'C:\Users\tester\AppData\Roaming\alacritty'
+            $script:userToml = @'
+# My legacy config
+[window]
+opacity = 0.80
+decorations = "None"
+
+[keyboard]
+bindings = [
+  { key = "T", mods = "Control|Shift", action = "SpawnNewInstance" },
+]
+'@
+        }
+
+        It 'leaves unmarked files unchanged' {
+            $res = Remove-QuakeAlacrittyManagedImport -Content $script:userToml
+            $res.Status | Should -Be 'unchanged'
+            $res.Content | Should -Be $script:userToml
+        }
+
+        It 'round-trips a migrated 0.14 file back to the original user content' {
+            $migrated = Merge-QuakeAlacrittyManagedImport -Content $script:userToml -AlacrittyVersion '0.14.0' -TargetDir $script:removeDir
+            $removed = Remove-QuakeAlacrittyManagedImport -Content $migrated.Content
+            $removed.Status | Should -Be 'removed'
+            $removed.Content | Should -Be $script:userToml
+        }
+
+        It 'round-trips a migrated 0.13 file back to the original user content' {
+            $migrated = Merge-QuakeAlacrittyManagedImport -Content $script:userToml -AlacrittyVersion '0.13.3' -TargetDir $script:removeDir
+            $removed = Remove-QuakeAlacrittyManagedImport -Content $migrated.Content
+            $removed.Status | Should -Be 'removed'
+            $removed.Content | Should -Be $script:userToml
+        }
+
+        It 'preserves user keys in an existing [general] table' {
+            $original = "[general]`nfoo = 1`n`n[window]`nopacity = 0.5`n"
+            $migrated = Merge-QuakeAlacrittyManagedImport -Content $original -AlacrittyVersion '0.14.0' -TargetDir $script:removeDir
+            $removed = Remove-QuakeAlacrittyManagedImport -Content $migrated.Content
+            $removed.Status | Should -Be 'removed'
+            $removed.Content | Should -Be $original
+        }
+
+        It 'preserves CRLF and BOM while removing the managed import' {
+            $original = [string][char]0xFEFF + "[window]`r`nopacity = 0.7`r`n"
+            $migrated = Merge-QuakeAlacrittyManagedImport -Content $original -AlacrittyVersion '0.14.0' -TargetDir $script:removeDir
+            $removed = Remove-QuakeAlacrittyManagedImport -Content $migrated.Content
+            $removed.Status | Should -Be 'removed'
+            $removed.Content | Should -Be $original
         }
     }
 }

@@ -126,7 +126,10 @@ function Write-QuakeInstallState {
         [string]$Layout,
         [ValidateSet("repo", "zip", "")]
         [string]$SourceType,
-        [string]$SourceDir
+        [string]$SourceDir,
+        [string]$OSName = '',
+        [int]$OSBuild = 0,
+        [int]$OSUBR = 0
     )
 
     $statePath = Get-QuakeInstallStatePath -TargetDir $TargetDir
@@ -152,6 +155,20 @@ function Write-QuakeInstallState {
         $null -ne $existing.PSObject.Properties['sourceDir']) {
         $SourceDir = [string]$existing.sourceDir
     }
+    if ([string]::IsNullOrWhiteSpace($OSName) -and $null -ne $existing -and
+        $null -ne $existing.PSObject.Properties['osName']) {
+        $OSName = [string]$existing.osName
+    }
+    if ($OSBuild -eq 0 -and $null -ne $existing -and
+        $null -ne $existing.PSObject.Properties['osBuild']) {
+        $parsedBuild = 0
+        if ([int]::TryParse([string]$existing.osBuild, [ref]$parsedBuild)) { $OSBuild = $parsedBuild }
+    }
+    if ($OSUBR -eq 0 -and $null -ne $existing -and
+        $null -ne $existing.PSObject.Properties['osUBR']) {
+        $parsedUbr = 0
+        if ([int]::TryParse([string]$existing.osUBR, [ref]$parsedUbr)) { $OSUBR = $parsedUbr }
+    }
 
     $state = [ordered]@{
         version      = $Version
@@ -164,6 +181,9 @@ function Write-QuakeInstallState {
         targetDir    = $TargetDir
         sourceType   = $SourceType
         sourceDir    = $SourceDir
+        osName       = $OSName
+        osBuild      = $OSBuild
+        osUBR        = $OSUBR
     }
 
     $json = $state | ConvertTo-Json -Depth 4
@@ -929,6 +949,107 @@ function Update-QuakeIniSection {
 }
 
 # -----------------------------------------------------------------------------
+# Windows version detection
+# -----------------------------------------------------------------------------
+
+# Single source of truth for OS-version decisions across the installer,
+# welcome diagnostics and bug-report one-liner. `ProductName` is NOT usable for
+# this: Windows 11 still reports "Windows 10" there, so normalize on the build
+# number instead.
+#   * Build 22000 (Windows 11 21H2) = Windows 11 floor.
+#   * Build 17763 (Windows 10 1809) = practical ConPTY floor; the visor requires
+#     ConPTY-backed terminals, so the installer refuses older builds outright.
+# `DisplayVersion` is a human label only (e.g. 23H2 / 22H2) and never a version
+# decision. Parameter sentinels (0 / -1 / '' / '' / $null) mean "probe the host"
+# so tests can inject every field on Windows PowerShell 5.1 without a Win10 box.
+function Get-QuakeWindowsInfo {
+    [CmdletBinding()]
+    param(
+        [int]$CurrentBuild = 0,
+        [int]$UBR = -1,
+        [AllowEmptyString()][string]$DisplayVersion = '',
+        [AllowEmptyString()][string]$Architecture = '',
+        [AllowNull()][object]$WingetAvailable = $null
+    )
+
+    $regKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+    $reg = $null
+    if ($CurrentBuild -eq 0 -or $UBR -lt 0 -or [string]::IsNullOrWhiteSpace($DisplayVersion)) {
+        $reg = Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue
+    }
+
+    if ($CurrentBuild -eq 0) {
+        $parsedBuild = 0
+        if ($null -ne $reg -and $null -ne $reg.PSObject.Properties['CurrentBuild'] -and
+            [int]::TryParse([string]$reg.CurrentBuild, [ref]$parsedBuild)) {
+            $CurrentBuild = $parsedBuild
+        }
+        if ($CurrentBuild -eq 0) {
+            try { $CurrentBuild = [int][Environment]::OSVersion.Version.Build } catch { $CurrentBuild = 0 }
+        }
+    }
+
+    if ($UBR -lt 0) {
+        $UBR = 0
+        $parsedUbr = 0
+        if ($null -ne $reg -and $null -ne $reg.PSObject.Properties['UBR'] -and
+            [int]::TryParse([string]$reg.UBR, [ref]$parsedUbr)) {
+            $UBR = $parsedUbr
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($DisplayVersion) -and $null -ne $reg) {
+        if ($null -ne $reg.PSObject.Properties['DisplayVersion'] -and
+            -not [string]::IsNullOrWhiteSpace([string]$reg.DisplayVersion)) {
+            $DisplayVersion = [string]$reg.DisplayVersion
+        } elseif ($null -ne $reg.PSObject.Properties['ReleaseId'] -and
+            -not [string]::IsNullOrWhiteSpace([string]$reg.ReleaseId)) {
+            $DisplayVersion = [string]$reg.ReleaseId
+        }
+    }
+    if ($null -eq $DisplayVersion) { $DisplayVersion = '' }
+
+    $archFromHost = $false
+    if ([string]::IsNullOrWhiteSpace($Architecture)) {
+        $archFromHost = $true
+        $architectureValue = $env:PROCESSOR_ARCHITECTURE
+        if ($architectureValue -eq 'x86' -and -not [string]::IsNullOrWhiteSpace($env:PROCESSOR_ARCHITEW6432)) {
+            $architectureValue = $env:PROCESSOR_ARCHITEW6432
+        }
+        $Architecture = $architectureValue
+    }
+    $Architecture = ([string]$Architecture).Trim().ToUpperInvariant()
+    if ([string]::IsNullOrWhiteSpace($Architecture)) { $Architecture = 'Unknown' }
+
+    if ($null -eq $WingetAvailable) {
+        $HasWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
+    } else {
+        $HasWinget = [bool]$WingetAvailable
+    }
+
+    $osName = if ($CurrentBuild -ge 22000) { 'Windows 11' } else { 'Windows 10' }
+    $build = if ($UBR -gt 0) { "$CurrentBuild.$UBR" } else { "$CurrentBuild" }
+    $conPtySupported = ($CurrentBuild -ge 17763)
+
+    $is64Bit = ($Architecture -eq 'AMD64' -or $Architecture -eq 'ARM64')
+    if (-not $is64Bit -and $archFromHost -and $Architecture -eq 'Unknown') {
+        try { $is64Bit = [bool][Environment]::Is64BitOperatingSystem } catch { $is64Bit = $false }
+    }
+
+    return [pscustomobject]@{
+        OSName          = $osName
+        CurrentBuild    = $CurrentBuild
+        UBR             = $UBR
+        Build           = $build
+        DisplayVersion  = $DisplayVersion
+        Architecture    = $Architecture
+        ConPtySupported = $conPtySupported
+        HasWinget       = $HasWinget
+        CanRunAlacritty = ($conPtySupported -and $is64Bit)
+    }
+}
+
+# -----------------------------------------------------------------------------
 # Version helpers
 # -----------------------------------------------------------------------------
 
@@ -946,6 +1067,419 @@ function Compare-QuakeVersion {
         return ([version]$leftCore).CompareTo([version]$rightCore)
     } catch {
         return ([string]::Compare($leftCore, $rightCore, [System.StringComparison]::OrdinalIgnoreCase))
+    }
+}
+
+# -----------------------------------------------------------------------------
+# Managed Alacritty defaults (quake-defaults.toml) import helpers
+# -----------------------------------------------------------------------------
+# Pure PowerShell 5.1 line-based helpers: they never parse/re-serialize TOML,
+# so unrelated user tables, comments and line endings stay byte-for-byte.
+
+function Get-QuakeAlacrittyImportForm {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyString()][string]$AlacrittyVersion
+    )
+
+    if ([string]::IsNullOrWhiteSpace($AlacrittyVersion)) { return 'general' }
+
+    $match = [regex]::Match($AlacrittyVersion.Trim(), '^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$')
+    if (-not $match.Success) { return 'general' }
+
+    $major = [int]$match.Groups[1].Value
+    $minor = [int]$match.Groups[2].Value
+    $patch = if ($match.Groups[3].Success) { [int]$match.Groups[3].Value } else { 0 }
+    $normalized = "$major.$minor.$patch"
+
+    if ((Compare-QuakeVersion -Left $normalized -Right '0.14.0') -ge 0) { return 'general' }
+    if ((Compare-QuakeVersion -Left $normalized -Right '0.13.0') -ge 0) { return 'top-level' }
+    return 'unsupported'
+}
+
+function Get-QuakeManagedDefaultsImportBlock {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyString()][string]$AlacrittyVersion,
+        [AllowNull()][AllowEmptyString()][string]$TargetDir
+    )
+
+    $marker = '# quake-defaults-schema: 1'
+    $clipboardSnippet = @(
+        '[keyboard]'
+        'bindings = ['
+        '  { key = "Insert", mods = "Control", action = "Copy" },'
+        '  { key = "Insert", mods = "Shift", action = "Paste" },'
+        ']'
+    ) -join "`n"
+
+    $form = Get-QuakeAlacrittyImportForm -AlacrittyVersion $AlacrittyVersion
+    if ($form -eq 'unsupported') {
+        return [pscustomobject]@{
+            Status  = 'unsupported'
+            Form    = 'none'
+            Block   = ''
+            Snippet = $clipboardSnippet
+        }
+    }
+
+    if ($form -eq 'general') {
+        $block = @(
+            $marker
+            '[general]'
+            'import = ["quake-defaults.toml"]'
+        ) -join "`n"
+        return [pscustomobject]@{
+            Status  = 'import'
+            Form    = 'general'
+            Block   = $block
+            Snippet = $block
+        }
+    }
+
+    $directory = if ([string]::IsNullOrWhiteSpace($TargetDir)) { '' } else { $TargetDir.Trim() }
+    $importPath = if ($directory) { Join-Path $directory 'quake-defaults.toml' } else { 'quake-defaults.toml' }
+    $escapedPath = $importPath.Replace('\', '\\').Replace('"', '\"')
+    $block = @(
+        $marker
+        "import = [`"$escapedPath`"]"
+    ) -join "`n"
+    return [pscustomobject]@{
+        Status  = 'import'
+        Form    = 'top-level'
+        Block   = $block
+        Snippet = $block
+    }
+}
+
+function Test-QuakeGeneralSectionEmpty {
+    param(
+        [System.Collections.Generic.List[string]]$Lines,
+        [int]$HeaderIndex
+    )
+
+    for ($i = $HeaderIndex + 1; $i -lt $Lines.Count; $i++) {
+        $line = $Lines[$i]
+        if ($line -match '^\s*\[') { break }
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line.TrimStart().StartsWith('#')) { continue }
+        return $false
+    }
+    return $true
+}
+
+# Removes the marker and its managed import line (plus a standalone [general]
+# header when that table is left empty). Returns $true when the marker matched.
+function Remove-QuakeManagedBlockLines {
+    param(
+        [System.Collections.Generic.List[string]]$Lines,
+        [int]$MarkerIndex
+    )
+
+    $marker = '# quake-defaults-schema: 1'
+    if ($MarkerIndex -lt 0 -or $MarkerIndex -ge $Lines.Count) { return $false }
+    if ($Lines[$MarkerIndex].Trim() -ne $marker) { return $false }
+
+    $afterMarker = $MarkerIndex + 1
+    $importIndex = -1
+    $headerIndex = -1
+
+    if ($afterMarker -lt $Lines.Count -and $Lines[$afterMarker] -match '^\s*\[\s*general\s*\]\s*(?:#.*)?$') {
+        $candidateImport = $afterMarker + 1
+        if ($candidateImport -lt $Lines.Count -and $Lines[$candidateImport] -match '^\s*import\s*=') {
+            $headerIndex = $afterMarker
+            $importIndex = $candidateImport
+        }
+    } elseif ($afterMarker -lt $Lines.Count -and $Lines[$afterMarker] -match '^\s*import\s*=') {
+        $importIndex = $afterMarker
+    }
+
+    if ($importIndex -ge 0) {
+        $Lines.RemoveAt($importIndex)
+    }
+    $Lines.RemoveAt($MarkerIndex)
+
+    if ($headerIndex -ge 0) {
+        $headerNow = $headerIndex - 1
+        if ($headerNow -ge 0 -and $headerNow -lt $Lines.Count -and
+            $Lines[$headerNow] -match '^\s*\[\s*general\s*\]\s*(?:#.*)?$' -and
+            (Test-QuakeGeneralSectionEmpty -Lines $Lines -HeaderIndex $headerNow)) {
+            $Lines.RemoveAt($headerNow)
+        }
+    } else {
+        # Marker may sit inside a user's [general] table; drop that header only
+        # when no user keys remain under it.
+        $sectionHeader = -1
+        for ($i = 0; $i -lt $MarkerIndex -and $i -lt $Lines.Count; $i++) {
+            if ($Lines[$i] -match '^\s*\[\s*([^\[\]]+)\]\s*(?:#.*)?$') {
+                if ($matches[1].Trim() -ieq 'general') { $sectionHeader = $i }
+                else { $sectionHeader = -1 }
+            }
+        }
+        if ($sectionHeader -ge 0 -and (Test-QuakeGeneralSectionEmpty -Lines $Lines -HeaderIndex $sectionHeader)) {
+            $Lines.RemoveAt($sectionHeader)
+        }
+    }
+
+    return $true
+}
+
+# Inserts the desired managed block into a prepared line list. Returns
+# @{ Ok = $bool; Reason = $string } so callers can fail closed.
+function Add-QuakeManagedImportLines {
+    param(
+        [System.Collections.Generic.List[string]]$Lines,
+        [string]$Form,
+        [string]$Block
+    )
+
+    if ($Form -eq 'general') {
+        $generalHeaders = @()
+        for ($i = 0; $i -lt $Lines.Count; $i++) {
+            if ($Lines[$i] -match '^\s*\[\s*general\s*\]\s*(?:#.*)?$') { $generalHeaders += $i }
+        }
+        if ($generalHeaders.Count -gt 1) {
+            return [pscustomobject]@{ Ok = $false; Reason = 'duplicate [general] table in alacritty.toml.' }
+        }
+        if ($generalHeaders.Count -eq 1) {
+            $headerIndex = $generalHeaders[0]
+            $Lines.Insert($headerIndex + 1, '# quake-defaults-schema: 1')
+            $Lines.Insert($headerIndex + 2, 'import = ["quake-defaults.toml"]')
+            return [pscustomobject]@{ Ok = $true; Reason = '' }
+        }
+
+        # A prepended [general] table would capture existing top-level keys, so
+        # treat that shape as unsafe instead of silently changing their meaning.
+        $firstTable = -1
+        for ($i = 0; $i -lt $Lines.Count; $i++) {
+            if ($Lines[$i] -match '^\s*\[') { $firstTable = $i; break }
+        }
+        $limit = if ($firstTable -ge 0) { $firstTable } else { $Lines.Count }
+        for ($i = 0; $i -lt $limit; $i++) {
+            $line = $Lines[$i]
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line.TrimStart().StartsWith('#')) { continue }
+            return [pscustomobject]@{ Ok = $false; Reason = 'top-level keys appear before the first table; cannot prepend [general] safely.' }
+        }
+
+        $blockLines = @($Block -split "`n")
+        for ($i = $blockLines.Count - 1; $i -ge 0; $i--) {
+            $Lines.Insert(0, $blockLines[$i])
+        }
+        return [pscustomobject]@{ Ok = $true; Reason = '' }
+    }
+
+    $blockLines = @($Block -split "`n")
+    for ($i = $blockLines.Count - 1; $i -ge 0; $i--) {
+        $Lines.Insert(0, $blockLines[$i])
+    }
+    return [pscustomobject]@{ Ok = $true; Reason = '' }
+}
+
+function Merge-QuakeAlacrittyManagedImport {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Content,
+        [AllowNull()][AllowEmptyString()][string]$AlacrittyVersion,
+        [AllowNull()][AllowEmptyString()][string]$TargetDir
+    )
+
+    if ($null -eq $Content) { $Content = '' }
+
+    $block = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion $AlacrittyVersion -TargetDir $TargetDir
+    if ($block.Status -eq 'unsupported') {
+        $versionLabel = if ([string]::IsNullOrWhiteSpace($AlacrittyVersion)) { 'unknown' } else { $AlacrittyVersion }
+        return [pscustomobject]@{
+            Status  = 'unsupported'
+            Content = $Content
+            Snippet = $block.Snippet
+            Reason  = "Alacritty $versionLabel is older than 0.13.0; config imports are unavailable."
+        }
+    }
+
+    $hasBom = $Content.Length -gt 0 -and $Content[0] -eq [char]0xFEFF
+    $body = if ($hasBom) { $Content.Substring(1) } else { $Content }
+    $eol = if ($body.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($line in ($body -split "`r?`n")) { $lines.Add([string]$line) }
+
+    $marker = '# quake-defaults-schema: 1'
+    $markerIndices = @()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim() -eq $marker) { $markerIndices += $i }
+    }
+
+    $unsafe = {
+        param([string]$Reason)
+        return [pscustomobject]@{
+            Status  = 'unsafe'
+            Content = $Content
+            Snippet = $block.Snippet
+            Reason  = $Reason
+        }
+    }
+
+    $generalHeaders = @()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s*\[\s*general\s*\]\s*(?:#.*)?$') { $generalHeaders += $i }
+    }
+    if ($generalHeaders.Count -gt 1) {
+        return (& $unsafe 'duplicate [general] table in alacritty.toml.')
+    }
+
+    $desiredForm = $block.Form
+    $desiredImportLine = if ($desiredForm -eq 'general') {
+        'import = ["quake-defaults.toml"]'
+    } else {
+        (@($block.Block -split "`n") | Select-Object -Last 1)
+    }
+    $desiredImportValueMatch = [regex]::Match($desiredImportLine, '^\s*import\s*=\s*\[\s*"([^"]*)"\s*\]\s*$')
+    $desiredImportValue = if ($desiredImportValueMatch.Success) { $desiredImportValueMatch.Groups[1].Value } else { '' }
+
+    if ($markerIndices.Count -gt 1) {
+        return (& $unsafe 'multiple managed quake-defaults markers found in alacritty.toml.')
+    }
+
+    if ($markerIndices.Count -eq 1) {
+        $markerIndex = $markerIndices[0]
+        $afterMarker = $markerIndex + 1
+        $currentForm = ''
+        $currentImportIndex = -1
+        $currentImportValue = ''
+
+        if ($afterMarker -lt $lines.Count -and $lines[$afterMarker] -match '^\s*\[\s*general\s*\]\s*(?:#.*)?$') {
+            $candidateImport = $afterMarker + 1
+            if ($candidateImport -lt $lines.Count -and $lines[$candidateImport] -match '^\s*import\s*=') {
+                $valueMatch = [regex]::Match($lines[$candidateImport], '^\s*import\s*=\s*\[\s*"([^"]*)"\s*\]\s*(?:#.*)?$')
+                if (-not $valueMatch.Success -or -not $valueMatch.Groups[1].Value.EndsWith('quake-defaults.toml', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    return (& $unsafe 'managed quake-defaults marker is not followed by the expected import block.')
+                }
+                $currentForm = 'general'
+                $currentImportIndex = $candidateImport
+                $currentImportValue = $valueMatch.Groups[1].Value
+            } else {
+                return (& $unsafe 'managed quake-defaults marker is not followed by the expected import block.')
+            }
+        } elseif ($afterMarker -lt $lines.Count -and $lines[$afterMarker] -match '^\s*import\s*=') {
+            $valueMatch = [regex]::Match($lines[$afterMarker], '^\s*import\s*=\s*\[\s*"([^"]*)"\s*\]\s*(?:#.*)?$')
+            if (-not $valueMatch.Success -or -not $valueMatch.Groups[1].Value.EndsWith('quake-defaults.toml', [System.StringComparison]::OrdinalIgnoreCase)) {
+                return (& $unsafe 'managed quake-defaults marker is not followed by the expected import block.')
+            }
+            $markerSection = ''
+            for ($i = 0; $i -lt $markerIndex; $i++) {
+                if ($lines[$i] -match '^\s*\[\s*([^\[\]]+)\]\s*(?:#.*)?$') {
+                    $markerSection = $matches[1].Trim().ToLowerInvariant()
+                }
+            }
+            if ($markerSection -eq 'general') {
+                $currentForm = 'general-inline'
+            } elseif ($markerSection -eq '') {
+                $currentForm = 'top-level'
+            } else {
+                return (& $unsafe "managed quake-defaults marker appears inside an unexpected [$markerSection] table.")
+            }
+            $currentImportIndex = $afterMarker
+            $currentImportValue = $valueMatch.Groups[1].Value
+        } else {
+            return (& $unsafe 'managed quake-defaults marker is not followed by the expected import block.')
+        }
+
+        # Any additional import line is unmanaged and would collide.
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($i -eq $currentImportIndex) { continue }
+            if ($lines[$i] -match '^\s*import\s*=') {
+                return (& $unsafe 'existing import key in alacritty.toml conflicts with quake-defaults import.')
+            }
+        }
+
+        $sameForm = ($currentForm -eq $desiredForm) -or
+            (($currentForm -eq 'general-inline') -and ($desiredForm -eq 'general'))
+        if ($sameForm -and ($currentImportValue -ceq $desiredImportValue)) {
+            return [pscustomobject]@{
+                Status  = 'unchanged'
+                Content = $Content
+                Snippet = $block.Snippet
+                Reason  = 'alacritty.toml already imports quake-defaults.toml.'
+            }
+        }
+
+        if (-not (Remove-QuakeManagedBlockLines -Lines $lines -MarkerIndex $markerIndex)) {
+            return (& $unsafe 'managed quake-defaults marker could not be removed safely.')
+        }
+    } else {
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*import\s*=') {
+                return (& $unsafe 'existing import key in alacritty.toml conflicts with quake-defaults import.')
+            }
+        }
+    }
+
+    $addResult = Add-QuakeManagedImportLines -Lines $lines -Form $desiredForm -Block $block.Block
+    if (-not $addResult.Ok) {
+        return (& $unsafe $addResult.Reason)
+    }
+
+    $resultBody = ($lines -join $eol)
+    $result = if ($hasBom) { ([char]0xFEFF).ToString() + $resultBody } else { $resultBody }
+    return [pscustomobject]@{
+        Status  = 'applied'
+        Content = $result
+        Snippet = $block.Snippet
+        Reason  = if ($desiredForm -eq 'top-level') {
+            'added Alacritty 0.13 top-level quake-defaults import.'
+        } else {
+            'added Alacritty 0.14+ [general] quake-defaults import.'
+        }
+    }
+}
+
+function Remove-QuakeAlacrittyManagedImport {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Content
+    )
+
+    if ($null -eq $Content) { $Content = '' }
+    if ($Content.Length -eq 0) {
+        return [pscustomobject]@{
+            Status  = 'unchanged'
+            Content = $Content
+            Reason  = 'alacritty.toml has no managed quake-defaults marker.'
+        }
+    }
+
+    $marker = '# quake-defaults-schema: 1'
+    $hasBom = $Content.Length -gt 0 -and $Content[0] -eq [char]0xFEFF
+    $body = if ($hasBom) { $Content.Substring(1) } else { $Content }
+    $eol = if ($body.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($line in ($body -split "`r?`n")) { $lines.Add([string]$line) }
+
+    $removedAny = $false
+    while ($true) {
+        $markerIndex = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i].Trim() -eq $marker) { $markerIndex = $i; break }
+        }
+        if ($markerIndex -lt 0) { break }
+        if (-not (Remove-QuakeManagedBlockLines -Lines $lines -MarkerIndex $markerIndex)) { break }
+        $removedAny = $true
+    }
+
+    if (-not $removedAny) {
+        return [pscustomobject]@{
+            Status  = 'unchanged'
+            Content = $Content
+            Reason  = 'alacritty.toml has no managed quake-defaults marker.'
+        }
+    }
+
+    $resultBody = ($lines -join $eol)
+    $result = if ($hasBom) { ([char]0xFEFF).ToString() + $resultBody } else { $resultBody }
+    return [pscustomobject]@{
+        Status  = 'removed'
+        Content = $result
+        Reason  = 'removed managed quake-defaults marker and import.'
     }
 }
 

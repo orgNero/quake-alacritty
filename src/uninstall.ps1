@@ -279,6 +279,7 @@ $artifactFiles = @(
     "quake_common.ps1",
     "update.ps1",
     "update-check.ps1",
+    "quake-defaults.toml",
     "VERSION",
     "CONFIG_SCHEMA",
     "config.ini.default",
@@ -326,6 +327,28 @@ if ($shouldRemoveConfigs) {
         Write-Host "  Removed backup $($backup.Name)" -ForegroundColor Green
     }
 } else {
+    # Preserve the user's alacritty.toml, but drop the managed quake-defaults
+    # import/marker so no dangling import to the removed file remains.
+    $preservedToml = Join-Path $TargetDir "alacritty.toml"
+    if ((Test-Path -LiteralPath $preservedToml) -and (Get-Command Remove-QuakeAlacrittyManagedImport -ErrorAction SilentlyContinue)) {
+        try {
+            $tomlBytes = [System.IO.File]::ReadAllBytes($preservedToml)
+            $tomlHadBom = ($tomlBytes.Length -ge 3 -and $tomlBytes[0] -eq 0xEF -and $tomlBytes[1] -eq 0xBB -and $tomlBytes[2] -eq 0xBF)
+            $tomlContent = [System.IO.File]::ReadAllText($preservedToml)
+            $removal = Remove-QuakeAlacrittyManagedImport -Content $tomlContent
+            if ($removal.Status -eq 'removed') {
+                $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+                $tomlBackup = "$preservedToml.$timestamp.bak"
+                Copy-Item -Path $preservedToml -Destination $tomlBackup -Force
+                [System.IO.File]::WriteAllText($preservedToml, $removal.Content, (New-Object System.Text.UTF8Encoding($tomlHadBom)))
+                Write-Host "  [Config] Removed managed quake-defaults import from alacritty.toml (backup: $tomlBackup)" -ForegroundColor Green
+            } else {
+                Write-Host "  [Config] No managed quake-defaults import found in alacritty.toml" -ForegroundColor DarkGray
+            }
+        } catch {
+            Write-Warning "  Could not clean managed quake-defaults import from alacritty.toml: $_"
+        }
+    }
     Write-Host "  Preserved user configuration files in: $TargetDir" -ForegroundColor Cyan
 }
 

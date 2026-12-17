@@ -22,7 +22,7 @@ assignees: ''
 <!-- A clear description of any alternative solutions, third-party utilities, or manual workarounds you've considered. Why are they insufficient? -->
 
 ## Technical Considerations & OS Friction (Optional)
-<!-- Any known constraints or observations regarding Windows 11 window management, AutoHotkey v2 hooks, multi-monitor / per-monitor DPI scaling, taskbar / virtual desktop collisions, or Alacritty CLI/IPC limits? -->
+<!-- Any known constraints or observations regarding Windows 10/11 window management, AutoHotkey v2 hooks, multi-monitor / per-monitor DPI scaling, taskbar / virtual desktop collisions, or Alacritty CLI/IPC limits? -->
 
 ## Additional Context / Mockups
 <!-- Add any diagrams, screenshots, mockups, or reference links (e.g., behavior in i3, Sway, tmux, macOS Visor, etc.) here. -->
