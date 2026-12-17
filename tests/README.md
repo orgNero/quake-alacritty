@@ -6,11 +6,12 @@ Automated verification harness for Quake Alacritty PowerShell modules and tools.
 
 - **PSScriptAnalyzer Linting**: Validates `src/*.ps1` against syntax parse errors and script analyzer error rules defined in `tests/PSScriptAnalyzerSettings.psd1`.
 - **Pester Unit Tests**:
-  - `tests/QuakeCommon.Tests.ps1`: Tests shared helper logic in `src/quake_common.ps1` (`Merge-QuakeIniContent`, `Compare-QuakeVersion`, install state read/write, version/schema discovery, and executable probing).
+  - `tests/QuakeCommon.Tests.ps1`: Tests shared helper logic in `src/quake_common.ps1` (`Merge-QuakeIniContent`, `Update-QuakeIniSection`, `Compare-QuakeVersion`, install state read/write, version/schema discovery, and executable probing).
   - `tests/Digest.Tests.ps1`: Tests release notes SHA-256 digest parsing in `Get-QuakeArchiveDigestFromNotes` (`ok`, `missing`, `malformed` states).
-- **AutoHotkey v2 Self-Test (`--selftest`)**: Validates `src/quake_alacritty.ahk` startup, configuration parsing (`--selftest-config <path>`), hotkey bindings, shell resolution, monitor detection, and `WSLENV` merging non-interactively without side effects.
-- **Workflow & Packaging Checks**: Validates GitHub Actions SHA pins, the Windows 2022/2025 CI matrix labels, the new shipped file `quake_layout.ahk`, non-blocking `SetWinEventHook` pane watchers (and absence of blocking `WinWaitClose(`), adaptive watchdog constants (`g_WATCHDOG_IDLE_MS := 1000`, `g_WATCHDOG_FAST_MS := 100`) and absence of `SetTimer(WatchdogCheck, 250)` (`tests/run-workflow-checks.ps1`).
-- **Self-Test Vector Gates**: `run-selftest.ps1` requires `selftest.ok=1`, zero binding/config/geometry/monitor/transition/direction failures, `pane_watchers=1`, `workarea_stable=1`, adaptive watchdog constants, and minimum case counts (geometry >= 30, monitor >= 14, transition >= 13, direction >= 14).
+  - `tests/SettingsHub.Tests.ps1`: Covers IDEA-005 Phase 1 Settings menu wiring, `[Hotkeys] Settings=!^s`, config reset helpers/policy, installer/uninstaller default-template parity, README/CHANGELOG docs parity and unchanged release workflow file list.
+- **AutoHotkey v2 Self-Test (`--selftest`)**: Validates `src/quake_alacritty.ahk` startup, configuration parsing (`--selftest-config <path>`), hotkey bindings, shell resolution, taskbar declutter parsing/styles, settings backup/template helpers, monitor detection, and `WSLENV` merging non-interactively without side effects. Shell profile cases (`QuakeShellProfileSelfTest`) cover config.ini-over-toml precedence, legacy fallback, WSL argv/working-directory rules, Git Bash quoting, CMD help suppression, inheritance and StartDir defaults; `selftest.defaultShell` and `selftest.profileCount` report the active configuration. Taskbar cases (`QuakeTaskbarSelfTest`) cover `HideFromTaskbar` defaults/valid/invalid+warning parsing and extended-style set/clear/preserve/restore/idempotence; `selftest.hideFromTaskbar` reports `on`/`off`. Settings cases (`QuakeSettingsSelfTest`) cover timestamped `.bak` backup path formatting (including paths with spaces) and default template names; `selftest.settings_cases` and `selftest.settings_failures` report the results.
+- **Workflow & Packaging Checks**: Validates GitHub Actions SHA pins, the Windows 2022/2025 CI matrix labels, the new shipped file `quake_layout.ahk`, non-blocking `SetWinEventHook` pane watchers (and absence of blocking `WinWaitClose(`), adaptive watchdog constants (`g_WATCHDOG_IDLE_MS := 1000`, `g_WATCHDOG_FAST_MS := 100`) and absence of `SetTimer(WatchdogCheck, 250)`, the shell profile/picker symbols (`ShowShellPicker`, `g_HwndProfile`, `ResolveEffectiveProfileId`, `ResolveRequestedProfileId`, `BuildShellLaunchArgs`), taskbar declutter symbols (`HideFromTaskbar`, `ApplyPaneTaskbarStyle`, `g_ToolWindowMeta`) and settings hub symbols (`ShowSettingsMenu`, `BuildSettingsMenu`, `g_KeySettings`, `FormatConfigBackupPath`, `config.ini.default`, `alacritty.toml.default`) (`tests/run-workflow-checks.ps1`).
+- **Self-Test Vector Gates**: `run-selftest.ps1` requires `selftest.ok=1`, zero binding/config/geometry/monitor/transition/direction/profile/taskbar/settings failures, `selftest.defaultShell` and `selftest.hideFromTaskbar` present, `pane_watchers=1`, `workarea_stable=1`, adaptive watchdog constants, and minimum case counts (geometry >= 30, monitor >= 14, transition >= 13, direction >= 14, profile >= 8, taskbar >= 6, settings >= 4).
 
 ## How to Run from Linux (WSL Interop)
 
@@ -88,3 +89,8 @@ Interactive smoke checks and manual multi-monitor / UI verification procedures a
 - monitor-match >= 14 cases
 - transition >= 13 cases
 - direction >= 14 cases
+- shell profile >= 8 cases
+- taskbar declutter >= 6 cases
+- settings hub >= 4 cases
+
+The self-test passes `src/config.ini` in CI; a fixture without `[Shell:*]` sections exercises the legacy alacritty.toml fallback (`selftest.defaultShell=legacy`).

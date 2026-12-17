@@ -281,6 +281,8 @@ $artifactFiles = @(
     "update-check.ps1",
     "VERSION",
     "CONFIG_SCHEMA",
+    "config.ini.default",
+    "alacritty.toml.default",
     ".install-state.json",
     ".update-check.json",
     ".update-notice",

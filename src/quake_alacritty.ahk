@@ -23,9 +23,26 @@ global g_MultiMonitorMode   := "isolated"
 global g_ShowHelpOnStart    := "tip"
 global g_FirstRun           := false
 global g_StartingDirectory  := "~"
+global g_HideFromTaskbar    := false  ; [Appearance] HideFromTaskbar=on|off (IDEA-002)
 global g_AppVersion         := "unknown"
 global g_SelfTest           := false
 global g_SelfTestConfig     := ""
+
+; Per-pane shell profiles (IDEA-006). config.ini [General] DefaultShell selects
+; the default profile; [Shell:<id>] sections describe the four built-in ids.
+global g_DefaultShell       := ""
+global g_ShellProfiles      := Map()  ; id -> {id,label,program,args,startDir,linuxStartDir,wslDistro}
+global g_HwndProfile        := Map()  ; pane hwnd -> resolved profile id ("" = legacy)
+global g_WslDistroCache     := Map()  ; lower distro name -> validation result
+global g_WSL_LIST_TIMEOUT_MS := 800
+
+; Tool-window taskbar/Alt-Tab declutter (IDEA-002). Styles are applied only to
+; tracked Alacritty panes while g_HideFromTaskbar is on; metadata remembers
+; whether WS_EX_APPWINDOW was originally present so disable/reload can restore it.
+global g_WS_EX_TOOLWINDOW    := 0x80
+global g_WS_EX_APPWINDOW     := 0x40000
+global g_GWL_EXSTYLE         := -20
+global g_ToolWindowMeta      := Map()  ; pane hwnd -> {restoreAppWindow, reapplies}
 
 ; Terminal executable resolution (never launch a bare "alacritty.exe")
 global g_AlacrittyExe            := ""   ; resolved executable (session cache)
@@ -43,7 +60,9 @@ global g_SPATIAL_SORT_TIE_PX    := 60
 
 ; Hotkey mappings (defaults if config is absent or partial)
 global g_KeyToggleVisor     := "#sc029"
+global g_KeySettings        := "!^s"
 global g_KeySplit           := "!Enter"
+global g_KeyShellPicker     := "!+Enter"
 global g_KeyClose           := "!w"
 global g_KeyRetile          := "!r"
 global g_KeyCycleLayout     := "!l"
@@ -190,14 +209,16 @@ JoinArray(items, separator)
 LoadConfig()
 {
     global g_ConfigFile, g_BorderGap, g_BorderColor, g_VisorHeightPercent, g_MultiMonitorMode, g_ShowHelpOnStart, g_FirstRun, g_StartingDirectory
+    global g_HideFromTaskbar
     global g_AlacrittyConfiguredPath
     global g_ConfigWarnings
     global g_TileLayout, g_TwoPaneLayout, g_KeyCycleLayout
-    global g_KeyToggleVisor, g_KeySplit, g_KeyClose, g_KeyRetile
+    global g_KeyToggleVisor, g_KeySettings, g_KeySplit, g_KeyShellPicker, g_KeyClose, g_KeyRetile
     global g_KeyFocusLeft, g_KeyFocusRight, g_KeyFocusUp, g_KeyFocusDown
     global g_KeySwapLeft, g_KeySwapRight, g_KeySwapUp, g_KeySwapDown
     global g_KeyRotate, g_KeyMoveVisorLeft, g_KeyMoveVisorRight, g_KeyReload
     global g_SelfTestConfig
+    global g_DefaultShell, g_ShellProfiles
 
     ; 1. Resolve path (%APPDATA%\alacritty\config.ini or local repository)
     if (g_SelfTestConfig != "")
@@ -216,6 +237,9 @@ LoadConfig()
         else
             g_ConfigFile := appDataPath
     }
+
+    g_DefaultShell := ""
+    g_ShellProfiles := Map()
 
     if (!FileExist(g_ConfigFile))
     {
@@ -275,6 +299,10 @@ LoadConfig()
         ; never written to config.ini by the installer, so the template stays
         ; unchanged; an absent or invalid value simply falls back to PATH.
         g_AlacrittyConfiguredPath := Trim(IniRead(g_ConfigFile, "General", "AlacrittyPath", ""))
+
+        ; Default shell profile id. Empty/absent leaves the legacy
+        ; alacritty.toml [terminal.shell] fallback in charge.
+        g_DefaultShell := Trim(IniRead(g_ConfigFile, "General", "DefaultShell", ""))
     }
 
     ; 3. [Appearance]
@@ -306,11 +334,18 @@ LoadConfig()
         tpVal := Trim(StrLower(IniRead(g_ConfigFile, "Appearance", "TwoPaneLayout", "side-by-side-visor")))
         if (tpVal == "side-by-side-visor" || tpVal == "side-by-side-full" || tpVal == "top-bottom" || tpVal == "horizontal-full" || tpVal == "horizontal" || tpVal == "left-stacked" || tpVal == "right-stacked")
             g_TwoPaneLayout := (tpVal == "horizontal-full" || tpVal == "horizontal") ? "top-bottom" : tpVal
+
+        tbRaw := IniRead(g_ConfigFile, "Appearance", "HideFromTaskbar", "off")
+        tbResolved := ResolveHideFromTaskbarValue(tbRaw)
+        g_HideFromTaskbar := tbResolved.enabled
+        if (tbResolved.warning != "")
+            AddConfigWarning(tbResolved.warning)
     }
 
     ; 4. [Hotkeys]
     try {
         g_KeyToggleVisor := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "ToggleVisor", g_KeyToggleVisor))
+        g_KeySettings    := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "Settings", g_KeySettings))
         g_KeySplit       := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "SplitWindow", g_KeySplit))
         g_KeyClose       := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "CloseWindow", g_KeyClose))
         g_KeyRetile      := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "Retile", g_KeyRetile))
@@ -327,6 +362,47 @@ LoadConfig()
         g_KeyMoveVisorLeft  := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "MoveVisorLeft", g_KeyMoveVisorLeft))
         g_KeyMoveVisorRight := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "MoveVisorRight", g_KeyMoveVisorRight))
         g_KeyReload      := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "ReloadScript", g_KeyReload))
+        g_KeyShellPicker := NormalizeHotkey(IniRead(g_ConfigFile, "Hotkeys", "ShellPicker", g_KeyShellPicker))
+    }
+
+    ; 5. [Shell:<id>] profiles. Only the four built-in ids are read; unknown
+    ; [Shell:*] sections are ignored. A profile needs a non-empty Program.
+    for shellId in ["powershell", "wsl", "gitbash", "cmd"]
+    {
+        try {
+            programVal := Trim(IniRead(g_ConfigFile, "Shell:" . shellId, "Program", ""))
+            if (programVal == "")
+                continue
+            labelVal := Trim(IniRead(g_ConfigFile, "Shell:" . shellId, "Label", ""))
+            if (labelVal == "")
+                labelVal := shellId
+            argsVal := Trim(IniRead(g_ConfigFile, "Shell:" . shellId, "Args", ""))
+            startDirVal := Trim(IniRead(g_ConfigFile, "Shell:" . shellId, "StartDir", ""))
+            linuxVal := Trim(IniRead(g_ConfigFile, "Shell:" . shellId, "LinuxStartDir", "~"))
+            if (linuxVal == "")
+                linuxVal := "~"
+            distroVal := Trim(IniRead(g_ConfigFile, "Shell:" . shellId, "WslDistro", ""))
+            g_ShellProfiles[shellId] := {
+                id: shellId,
+                label: labelVal,
+                program: programVal,
+                args: argsVal,
+                startDir: startDirVal,
+                linuxStartDir: linuxVal,
+                wslDistro: distroVal
+            }
+        }
+    }
+    if (g_DefaultShell != "")
+    {
+        defaultKey := StrLower(g_DefaultShell)
+        if (g_ShellProfiles.Has(defaultKey) && g_ShellProfiles[defaultKey].program != "")
+            g_DefaultShell := defaultKey
+        else
+        {
+            AddConfigWarning("DefaultShell=" . g_DefaultShell . " names no shell profile with a Program; using alacritty.toml [terminal.shell] fallback.")
+            g_DefaultShell := ""
+        }
     }
     if (tempConfigFile != "")
     {
@@ -346,6 +422,18 @@ NormalizeHotkey(value)
     if (commentAt)
         text := Trim(SubStr(text, 1, commentAt - 1))
     return text
+}
+
+; Pure parser for [Appearance] HideFromTaskbar (on | off). Absent/empty is off
+; with no warning; any other non-empty value warns and falls back to off.
+ResolveHideFromTaskbarValue(raw)
+{
+    text := Trim(StrLower(String(raw)))
+    if (text == "" || text == "off")
+        return { enabled: false, warning: "" }
+    if (text == "on")
+        return { enabled: true, warning: "" }
+    return { enabled: false, warning: "HideFromTaskbar=" . raw . " is not on|off; using off." }
 }
 
 ; Helper: records a rejected config value instead of silently substituting a
@@ -413,7 +501,7 @@ ShowConfigWarnings()
 ; tray and in quake.log.
 RegisterHotkeys()
 {
-    global g_KeyToggleVisor
+    global g_KeyToggleVisor, g_KeySettings
 
     ; Global visor toggle. The last-resort #sc029 fallback is kept so the visor
     ; stays reachable, but a fallback is a config problem and is reported as one.
@@ -432,10 +520,14 @@ RegisterHotkeys()
     else
         LogWrite("INFO", "binding: Hotkeys.ToggleVisor is empty; toggle disabled")
 
+    ; Global Settings menu popup (kept outside the Alacritty window context).
+    RegisterKey(g_KeySettings, (*) => ShowSettingsMenu(), "Hotkeys.Settings")
+
     ; Context-sensitive hotkeys inside Alacritty
     HotIfWinActive("ahk_exe alacritty.exe")
 
     RegisterKey(g_KeySplit,       (*) => SpawnSplit(),            "Hotkeys.SplitWindow")
+    RegisterKey(g_KeyShellPicker, (*) => ShowShellPicker(),       "Hotkeys.ShellPicker")
     RegisterKey(g_KeyClose,       (*) => CloseSplit(),            "Hotkeys.CloseWindow")
     RegisterKey("!F4",            (*) => CloseSplit(),            "built-in Alt+F4")
     RegisterKey(g_KeyRetile,      (*) => TileAlacritty(),         "Hotkeys.Retile")
@@ -690,9 +782,121 @@ CreateDivider(mon, rect, color)
 ; Window Discovery & Synchronization
 ; -------------------------------------------------------------
 
+; -------------------------------------------------------------
+; Taskbar & Alt-Tab Declutter (IDEA-002)
+; -------------------------------------------------------------
+; Pure style model: WS_EX_TOOLWINDOW removes a top-level unowned window from
+; the taskbar and Alt-Tab; WS_EX_APPWINDOW forces it there, so hide clears it
+; and restore puts it back only when the pane originally had it. All other
+; extended-style bits are preserved.
+ComputeHiddenTaskbarExStyle(exStyle)
+{
+    return (exStyle | 0x80) & ~0x40000
+}
+
+ComputeRestoredTaskbarExStyle(exStyle, restoreAppWindow)
+{
+    restored := exStyle & ~0x80
+    if (restoreAppWindow)
+        restored := restored | 0x40000
+    return restored
+}
+
+; Applies the hidden style to one tracked Alacritty pane. First call records
+; whether WS_EX_APPWINDOW was present; steady state is one style read and no
+; Win32 write. Each successful re-apply after a dropped style increments
+; `reapplies` and logs once per increment past the first.
+ApplyPaneTaskbarStyle(hwnd)
+{
+    global g_HideFromTaskbar, g_ToolWindowMeta, g_GWL_EXSTYLE
+    if (!g_HideFromTaskbar)
+        return
+    if (!hwnd || !WinExist("ahk_id " hwnd))
+        return
+
+    try exStyle := WinGetExStyle("ahk_id " hwnd)
+    catch {
+        return
+    }
+
+    tracked := g_ToolWindowMeta.Has(hwnd)
+    if (!tracked)
+    {
+        meta := { restoreAppWindow: (exStyle & 0x40000) != 0, reapplies: 0 }
+        g_ToolWindowMeta[hwnd] := meta
+    }
+    else
+        meta := g_ToolWindowMeta[hwnd]
+
+    hidden := ComputeHiddenTaskbarExStyle(exStyle)
+    if (hidden == exStyle)
+        return
+
+    if (tracked)
+    {
+        meta.reapplies += 1
+        if (meta.reapplies > 1)
+            LogWrite("WARN", "taskbar: re-applied WS_EX_TOOLWINDOW to pane " . hwnd . " (" . meta.reapplies . "x)")
+    }
+
+    if (!ApplyPaneExStyle(hwnd, hidden))
+        return
+}
+
+; Restores one pane's pre-toggle extended style and drops its metadata (also
+; drops dead hwnds). Safe to call when HideFromTaskbar is off.
+RevertPaneTaskbarStyle(hwnd)
+{
+    global g_ToolWindowMeta
+    if (!g_ToolWindowMeta.Has(hwnd))
+        return
+    meta := g_ToolWindowMeta[hwnd]
+    g_ToolWindowMeta.Delete(hwnd)
+    if (!hwnd || !WinExist("ahk_id " hwnd))
+        return
+
+    try exStyle := WinGetExStyle("ahk_id " hwnd)
+    catch {
+        return
+    }
+    restored := ComputeRestoredTaskbarExStyle(exStyle, meta.restoreAppWindow)
+    if (restored == exStyle)
+        return
+    ApplyPaneExStyle(hwnd, restored)
+}
+
+RevertAllPaneTaskbarStyles()
+{
+    global g_ToolWindowMeta
+    hwnds := []
+    for hwnd, meta in g_ToolWindowMeta
+        hwnds.Push(hwnd)
+    for hwnd in hwnds
+        RevertPaneTaskbarStyle(hwnd)
+}
+
+; Shared Win32 write: SetWindowLongPtr(GWL_EXSTYLE) + SWP_FRAMECHANGED without
+; moving, sizing, changing Z-order or activating the pane.
+ApplyPaneExStyle(hwnd, style)
+{
+    global g_GWL_EXSTYLE
+    try {
+        if (A_PtrSize = 8)
+            DllCall("SetWindowLongPtrW", "Ptr", hwnd, "Int", g_GWL_EXSTYLE, "Ptr", style, "Ptr")
+        else
+            DllCall("SetWindowLongW", "Ptr", hwnd, "Int", g_GWL_EXSTYLE, "Ptr", style, "Ptr")
+        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x37)
+        return true
+    } catch as err {
+        LogWrite("WARN", "taskbar: style update failed for pane " . hwnd . ": " . err.Message)
+        return false
+    }
+}
+
 ; Helper: Filters out ghost/helper windows and only keeps true terminal windows
 GetAlacrittyWindows()
 {
+    global g_HideFromTaskbar, g_ToolWindowMeta
     DetectHiddenWindows true
     realList := []
     for hwnd in WinGetList("ahk_exe alacritty.exe")
@@ -704,8 +908,11 @@ GetAlacrittyWindows()
         ; Strict filter:
         ; 1. The genuine Alacritty terminal window on Windows has class "Window Class"
         ; 2. Excludes Nvidia OpenGL buffers ("NVOpenGLPbuffer"), event targets ("Winit Thread Event Target"),
-        ;    tool windows, and owned child windows
-        if (cls != "Window Class" || (exStyle & 0x80) || hasOwner)
+        ;    owned child windows, and tool windows unless HideFromTaskbar=on (or
+        ;    the pane is tracked, so styled panes stay enumerable during revert).
+        if (cls != "Window Class" || hasOwner)
+            continue
+        if ((exStyle & 0x80) && !g_HideFromTaskbar && !g_ToolWindowMeta.Has(hwnd))
             continue
 
         realList.Push(hwnd)
@@ -1184,6 +1391,7 @@ TileAlacritty(targetMon := 0, syncWindows := true)
     for hwnd in windows
     {
         try {
+            ApplyPaneTaskbarStyle(hwnd)
             WinShow("ahk_id " hwnd)
             WinSetAlwaysOnTop(1, "ahk_id " hwnd)
         }
@@ -1210,7 +1418,10 @@ TileAlacritty(targetMon := 0, syncWindows := true)
         return
     }
     for idx, rect in layout.panes
-        MovePane(windows[idx], rect.x, rect.y, rect.w, rect.h)
+    {
+        if MovePane(windows[idx], rect.x, rect.y, rect.w, rect.h)
+            ApplyPaneTaskbarStyle(windows[idx])
+    }
     for rect in layout.dividers
         CreateDivider(targetMon, rect, g_BorderColor)
 }
@@ -1772,7 +1983,15 @@ IsPowerShell(shellProg)
 GetStartingDirectory()
 {
     global g_StartingDirectory
-    targetDir := Trim(g_StartingDirectory)
+    return ResolveStartDirectory(g_StartingDirectory)
+}
+
+; Expands a configured start directory (~, %VAR%, existing path) with the same
+; rules for [General] StartingDirectory and a profile's StartDir, falling back to
+; the user profile when the configured directory does not exist.
+ResolveStartDirectory(value)
+{
+    targetDir := Trim(value)
 
     ; Empty, "~", or default maps to user home
     if (targetDir == "" || targetDir == "~")
@@ -1782,16 +2001,7 @@ GetStartingDirectory()
     }
 
     ; Expand environment variables (e.g. %USERPROFILE%\repos)
-    if InStr(targetDir, "%")
-    {
-        size := DllCall("ExpandEnvironmentStrings", "Str", targetDir, "Ptr", 0, "UInt", 0)
-        if (size > 0)
-        {
-            buf := Buffer(size * 2)
-            DllCall("ExpandEnvironmentStrings", "Str", targetDir, "Ptr", buf, "UInt", size)
-            targetDir := StrGet(buf)
-        }
-    }
+    targetDir := ExpandEnvVariables(targetDir)
 
     ; Expand leading ~ to %USERPROFILE% (e.g. ~/repos or ~\repos)
     if (SubStr(targetDir, 1, 2) == "~\" || SubStr(targetDir, 1, 2) == "~/")
@@ -1807,6 +2017,297 @@ GetStartingDirectory()
     ; Fallback to user home if custom directory doesn't exist
     userHome := EnvGet("USERPROFILE")
     return (userHome != "" && DirExist(userHome)) ? userHome : A_WorkingDir
+}
+
+; -------------------------------------------------------------
+; Shell Profile Resolution & Launch Helpers (IDEA-006)
+; -------------------------------------------------------------
+; Pure choices shared by launch, picker, diagnostics and the self-test.
+
+; Returns the effective default profile id, or "" when profiles do not supply
+; one and the legacy alacritty.toml [terminal.shell] fallback must be used.
+ResolveEffectiveProfileId(profiles, defaultId)
+{
+    id := Trim(StrLower(String(defaultId)))
+    if (id != "" && profiles.Has(id))
+    {
+        p := profiles[id]
+        if (IsObject(p) && Trim(String(p.program)) != "")
+            return id
+    }
+    return ""
+}
+
+; Explicit request wins; otherwise a focused pane mapped to a non-default
+; profile is inherited; otherwise the default profile is used.
+ResolveRequestedProfileId(requestedId, focusedHwnd, hwndMap, profiles, defaultId)
+{
+    req := Trim(StrLower(String(requestedId)))
+    if (req != "" && profiles.Has(req))
+    {
+        p := profiles[req]
+        if (IsObject(p) && Trim(String(p.program)) != "")
+            return req
+    }
+
+    effectiveDefault := ResolveEffectiveProfileId(profiles, defaultId)
+    if (focusedHwnd && IsObject(hwndMap) && hwndMap.Has(focusedHwnd))
+    {
+        focusId := Trim(StrLower(String(hwndMap[focusedHwnd])))
+        if (focusId != "" && focusId != effectiveDefault && profiles.Has(focusId))
+        {
+            fp := profiles[focusId]
+            if (IsObject(fp) && Trim(String(fp.program)) != "")
+                return focusId
+        }
+    }
+    return effectiveDefault
+}
+
+; Resolves a configured Program to an existing executable: an absolute/existing
+; path (after %VAR% expansion) or a bare name searched on PATH with .exe.
+ResolveProgramPath(program)
+{
+    prog := Trim(String(program))
+    if (prog == "")
+        return ""
+    if (StrLen(prog) >= 2 && SubStr(prog, 1, 1) == '"' && SubStr(prog, -1) == '"')
+        prog := SubStr(prog, 2, StrLen(prog) - 2)
+    prog := ExpandEnvVariables(prog)
+    if (prog == "")
+        return ""
+
+    attr := FileExist(prog)
+    if (attr != "" && !InStr(attr, "D"))
+        return prog
+
+    if (InStr(prog, "\") || InStr(prog, "/") || InStr(prog, ":"))
+        return ""
+
+    names := []
+    lower := StrLower(prog)
+    if (SubStr(lower, -4) == ".exe" || SubStr(lower, -4) == ".cmd" || SubStr(lower, -4) == ".bat" || SubStr(lower, -4) == ".com")
+        names.Push(prog)
+    else
+    {
+        names.Push(prog . ".exe")
+        names.Push(prog)
+    }
+
+    pathValue := EnvGet("PATH")
+    if (pathValue == "")
+        return ""
+    for dir in StrSplit(pathValue, ";")
+    {
+        dir := Trim(dir)
+        if (dir == "")
+            continue
+        if (SubStr(dir, 1, 1) == '"' && SubStr(dir, -1) == '"')
+            dir := SubStr(dir, 2, -1)
+        dir := ExpandEnvVariables(dir)
+        if (dir == "")
+            continue
+        for name in names
+        {
+            cand := RTrim(dir, "\/") . "\" . name
+            candAttr := FileExist(cand)
+            if (candAttr != "" && !InStr(candAttr, "D"))
+                return cand
+        }
+    }
+    return ""
+}
+
+; Quotes one command-line argument, escaping embedded double quotes.
+QuoteCommandArg(value)
+{
+    text := String(value)
+    escaped := StrReplace(text, '"', '\"')
+    return '"' . escaped . '"'
+}
+
+; Classifies a profile for help/env handling without callers branching on ids.
+ShellProfileKind(profile)
+{
+    id := StrLower(Trim(String(profile.id)))
+    prog := StrLower(Trim(String(profile.program)))
+    if (id == "wsl" || InStr(prog, "wsl"))
+        return "wsl"
+    if (id == "powershell" || InStr(prog, "powershell") || InStr(prog, "pwsh"))
+        return "powershell"
+    if (id == "gitbash" || InStr(prog, "bash"))
+        return "bash"
+    if (id == "cmd" || prog == "cmd" || prog == "cmd.exe" || InStr(prog, "\cmd.exe") || InStr(prog, "/cmd.exe"))
+        return "cmd"
+    return "other"
+}
+
+; Builds the alacritty -e argument string, working directory and help/env flags
+; for one profile. WSL never receives a Windows working directory.
+BuildShellLaunchArgs(profile, showHelp, welcomeScript, helpMode)
+{
+    kind := ShellProfileKind(profile)
+    program := Trim(String(profile.program))
+    launchArgs := "-e " . QuoteCommandArg(program)
+
+    if (kind == "wsl")
+    {
+        distro := Trim(String(profile.wslDistro))
+        if (distro != "")
+            launchArgs .= " -d " . QuoteCommandArg(distro)
+        linuxDir := Trim(String(profile.linuxStartDir))
+        if (linuxDir == "")
+            linuxDir := "~"
+        launchArgs .= " " . linuxDir
+        return { args: launchArgs, workingDir: "", useWslEnv: true, helpMode: showHelp ? helpMode : "none" }
+    }
+
+    startDir := Trim(String(profile.startDir))
+    workingDir := (startDir != "") ? ResolveStartDirectory(startDir) : GetStartingDirectory()
+
+    if (kind == "powershell" && showHelp && welcomeScript != "")
+    {
+        argFlag := (helpMode == "tip") ? " -TipOnly -Startup" : " -Startup"
+        launchArgs .= " -NoLogo -NoExit -ExecutionPolicy Bypass -File " . QuoteCommandArg(welcomeScript) . argFlag
+        return { args: launchArgs, workingDir: workingDir, useWslEnv: false, helpMode: "" }
+    }
+
+    extraArgs := Trim(String(profile.args))
+    if (extraArgs != "")
+        launchArgs .= " " . extraArgs
+
+    envHelp := ""
+    if (kind == "bash")
+        envHelp := showHelp ? helpMode : "none"
+
+    return { args: launchArgs, workingDir: workingDir, useWslEnv: false, helpMode: envHelp }
+}
+
+; Resolves the deployed welcome.ps1 next to the script or in %APPDATA%\alacritty.
+ResolveWelcomeScript()
+{
+    if FileExist(A_ScriptDir . "\welcome.ps1")
+        return A_ScriptDir . "\welcome.ps1"
+    appData := EnvGet("APPDATA")
+    if (appData != "" && FileExist(appData . "\alacritty\welcome.ps1"))
+        return appData . "\alacritty\welcome.ps1"
+    return ""
+}
+
+; Validates a WSL distro name against `wsl.exe --list --quiet` with a short
+; bounded wait. Timeout or unparseable output assumes the distro is present;
+; the result is cached for the session.
+ValidateWslDistro(distro)
+{
+    global g_WslDistroCache, g_WSL_LIST_TIMEOUT_MS
+    name := Trim(String(distro))
+    if (name == "")
+        return true
+    key := StrLower(name)
+    if (g_WslDistroCache.Has(key))
+        return g_WslDistroCache[key]
+
+    result := true
+    tmpFile := A_Temp . "\quake_wsl_list_" . DllCall("GetCurrentProcessId") . ".txt"
+    try {
+        if FileExist(tmpFile)
+            FileDelete(tmpFile)
+        cmdExe := A_ComSpec
+        if (cmdExe == "")
+            cmdExe := "cmd.exe"
+        cmdLine := QuoteCommandArg(cmdExe) . " /c wsl.exe --list --quiet > " . QuoteCommandArg(tmpFile) . " 2>nul"
+        pid := Run(cmdLine, , "Hide")
+        deadline := A_TickCount + g_WSL_LIST_TIMEOUT_MS
+        while (A_TickCount < deadline)
+        {
+            if (!ProcessExist(pid))
+                break
+            Sleep 25
+        }
+        finished := !ProcessExist(pid)
+        if (!finished)
+        {
+            try ProcessClose(pid)
+        }
+        else if FileExist(tmpFile)
+        {
+            content := ""
+            try content := FileRead(tmpFile, "UTF-16")
+            if (content == "" || InStr(content, Chr(0)))
+            {
+                try content := FileRead(tmpFile, "UTF-8")
+            }
+            content := StrReplace(content, Chr(0), "")
+            names := []
+            for line in StrSplit(content, "`n", "`r")
+            {
+                t := Trim(line, "* ")
+                if (t != "")
+                    names.Push(t)
+            }
+            if (names.Length > 0)
+            {
+                found := false
+                for listed in names
+                {
+                    if (StrLower(listed) == key)
+                    {
+                        found := true
+                        break
+                    }
+                }
+                result := found
+            }
+        }
+    } catch {
+        result := true
+    }
+    try {
+        if FileExist(tmpFile)
+            FileDelete(tmpFile)
+    }
+    g_WslDistroCache[key] := result
+    return result
+}
+
+; Attempts to launch one resolved profile. Returns {ok, reason}; never throws a
+; crashing pane: a missing program or distro is reported to the caller.
+TryLaunchShellProfile(profile, shouldShowHelp, helpMode)
+{
+    resolvedProgram := ResolveProgramPath(profile.program)
+    if (resolvedProgram == "")
+        return { ok: false, reason: "Program not found: " . Trim(String(profile.program)) }
+
+    launchProfile := {
+        id: profile.id,
+        label: profile.label,
+        program: resolvedProgram,
+        args: profile.args,
+        startDir: profile.startDir,
+        linuxStartDir: profile.linuxStartDir,
+        wslDistro: profile.wslDistro
+    }
+
+    if (ShellProfileKind(launchProfile) == "wsl" && Trim(String(profile.wslDistro)) != "")
+    {
+        if (!ValidateWslDistro(profile.wslDistro))
+            return { ok: false, reason: "WslDistro not found: " . Trim(String(profile.wslDistro)) }
+    }
+
+    welcomeScript := shouldShowHelp ? ResolveWelcomeScript() : ""
+    spec := BuildShellLaunchArgs(launchProfile, shouldShowHelp, welcomeScript, helpMode)
+
+    if (spec.helpMode != "")
+        EnvSet("QUAKE_SHOW_HELP", spec.helpMode)
+    else
+        EnvSet("QUAKE_SHOW_HELP", "")
+
+    if (spec.useWslEnv)
+        EnvSet("WSLENV", BuildWslEnv(EnvGet("WSLENV")))
+
+    if (!LaunchAlacritty(spec.args, spec.workingDir))
+        return { ok: false, reason: "alacritty.exe could not be launched" }
+    return { ok: true, reason: "" }
 }
 
 ; -------------------------------------------------------------
@@ -1947,37 +2448,25 @@ ShowAlacrittyNotFoundMessage()
     MsgBox(message, "Quake Alacritty", "Icon!")
 }
 
-; Helper: Launches an Alacritty process, injecting welcome cheat sheet if configured and shell is PowerShell
-LaunchTerminalProcess()
+; Legacy alacritty.toml [terminal.shell] fallback: launches bare alacritty.exe
+; (no profile args) and preserves the historical welcome/help behaviour.
+LaunchLegacyTerminalProcess(shouldShowHelp, helpMode)
 {
-    global g_ShowHelpOnStart, g_FirstRun
+    global g_FirstRun
     startDir := GetStartingDirectory()
-    shouldShowHelp := (g_ShowHelpOnStart == "tip" || g_ShowHelpOnStart == "banner") || (g_ShowHelpOnStart == "first-run" && g_FirstRun)
 
     if (shouldShowHelp)
     {
         configuredShell := GetConfiguredShell()
         if (IsPowerShell(configuredShell))
         {
-            welcomeScript := ""
-            if FileExist(A_ScriptDir . "\welcome.ps1")
-                welcomeScript := A_ScriptDir . "\welcome.ps1"
-            else if FileExist(EnvGet("APPDATA") . "\alacritty\welcome.ps1")
-                welcomeScript := EnvGet("APPDATA") . "\alacritty\welcome.ps1"
-
+            welcomeScript := ResolveWelcomeScript()
             if (welcomeScript != "")
             {
-                argFlag := (g_ShowHelpOnStart == "tip") ? " -TipOnly -Startup" : " -Startup"
-                ; Quote the shell: a custom install such as
-                ; "C:\Program Files\PowerShell\7\pwsh.exe" used to split at the
-                ; first space and fail.
-                launchArgs := Format('-e "{1}" -NoLogo -NoExit -ExecutionPolicy Bypass -File "{2}"{3}', configuredShell, welcomeScript, argFlag)
+                argFlag := (helpMode == "tip") ? " -TipOnly -Startup" : " -Startup"
+                launchArgs := "-e " . QuoteCommandArg(configuredShell) . " -NoLogo -NoExit -ExecutionPolicy Bypass -File " . QuoteCommandArg(welcomeScript) . argFlag
                 if (!LaunchAlacritty(launchArgs, startDir))
                     return false
-
-                ; FirstRun is a first-*launch* flag, not a first-use-of-the-mode
-                ; flag: the first successful launch consumes it whatever
-                ; ShowHelpOnStart is, which is what the docs have always said.
                 if (g_FirstRun)
                     MarkFirstRunConsumed()
                 return true
@@ -1986,7 +2475,6 @@ LaunchTerminalProcess()
     }
 
     ; For non-PowerShell shells (Git Bash, WSL), pass help mode via environment variable
-    helpMode := shouldShowHelp ? ((g_ShowHelpOnStart == "first-run") ? "tip" : g_ShowHelpOnStart) : "none"
     EnvSet("QUAKE_SHOW_HELP", helpMode)
 
     shellForEnv := GetConfiguredShellInfo().program
@@ -2005,16 +2493,139 @@ LaunchTerminalProcess()
     return true
 }
 
+; Helper: Launches an Alacritty process using a shell profile when configured,
+; else the legacy alacritty.toml fallback. Returns the effective profile id
+; ("legacy" for the alacritty.toml fallback) or "" on failure.
+LaunchTerminalProcess(profileId := "")
+{
+    global g_ShowHelpOnStart, g_FirstRun, g_DefaultShell, g_ShellProfiles
+    shouldShowHelp := (g_ShowHelpOnStart == "tip" || g_ShowHelpOnStart == "banner") || (g_ShowHelpOnStart == "first-run" && g_FirstRun)
+    helpMode := shouldShowHelp ? ((g_ShowHelpOnStart == "first-run") ? "tip" : g_ShowHelpOnStart) : "none"
+
+    requested := Trim(StrLower(String(profileId)))
+    chosenId := ""
+    if (requested != "" && g_ShellProfiles.Has(requested))
+    {
+        p := g_ShellProfiles[requested]
+        if (IsObject(p) && Trim(String(p.program)) != "")
+            chosenId := requested
+    }
+    if (chosenId == "")
+        chosenId := ResolveEffectiveProfileId(g_ShellProfiles, g_DefaultShell)
+
+    if (chosenId != "")
+    {
+        chosenProfile := g_ShellProfiles[chosenId]
+        launch := TryLaunchShellProfile(chosenProfile, shouldShowHelp, helpMode)
+        if (launch.ok)
+        {
+            if (g_FirstRun)
+                MarkFirstRunConsumed()
+            return chosenId
+        }
+
+        LogWrite("WARN", "shell: profile '" . chosenId . "' failed: " . launch.reason)
+        TrayTip("Shell profile '" . chosenProfile.label . "' could not start: " . launch.reason, "Quake Alacritty", "Icon!")
+
+        defaultId := ResolveEffectiveProfileId(g_ShellProfiles, g_DefaultShell)
+        if (defaultId != "" && defaultId != chosenId)
+        {
+            defaultProfile := g_ShellProfiles[defaultId]
+            launchDef := TryLaunchShellProfile(defaultProfile, shouldShowHelp, helpMode)
+            if (launchDef.ok)
+            {
+                if (g_FirstRun)
+                    MarkFirstRunConsumed()
+                return defaultId
+            }
+            LogWrite("WARN", "shell: default profile '" . defaultId . "' failed: " . launchDef.reason)
+            TrayTip("Default shell profile '" . defaultProfile.label . "' could not start: " . launchDef.reason, "Quake Alacritty", "Icon!")
+        }
+    }
+
+    if (LaunchLegacyTerminalProcess(shouldShowHelp, helpMode))
+        return "legacy"
+    return ""
+}
+
+; Transient shell picker menu (Alt + Shift + Enter). Cancel/Esc spawns nothing
+; and returns focus to the focused pane if focus left it.
+ShowShellPicker()
+{
+    global g_ShellProfiles, g_DefaultShell
+    defaultId := ResolveEffectiveProfileId(g_ShellProfiles, g_DefaultShell)
+    focused := WinActive("A")
+
+    menu := Menu()
+    state := { selected: false }
+    added := 0
+    for id in ["powershell", "wsl", "gitbash", "cmd"]
+    {
+        if (!g_ShellProfiles.Has(id))
+            continue
+        profile := g_ShellProfiles[id]
+        if (!IsObject(profile) || Trim(String(profile.program)) == "")
+            continue
+        if (ResolveProgramPath(profile.program) == "")
+            continue
+        label := Trim(String(profile.label))
+        if (label == "")
+            label := id
+        if (id == defaultId)
+            label .= " (default)"
+        menu.Add(label, SelectShellMenuItem.Bind(id, state))
+        added++
+        if (id == defaultId)
+            try menu.Default := added
+    }
+    if (added == 0)
+        return
+
+    showX := 0
+    showY := 0
+    havePos := false
+    if (focused && WinExist("ahk_id " focused))
+    {
+        try {
+            WinGetPos(&wx, &wy, &ww, &wh, "ahk_id " focused)
+            showX := wx + 16
+            showY := wy + 16
+            havePos := true
+        }
+    }
+
+    try {
+        if (havePos)
+            menu.Show(, , showX, showY)
+        else
+            menu.Show()
+    } finally {
+        try menu.Delete()
+    }
+
+    if (!state.selected && focused && WinExist("ahk_id " focused) && WinActive("A") != focused)
+    {
+        try WinActivate("ahk_id " focused)
+    }
+}
+
+SelectShellMenuItem(profileId, state, itemName, itemPos, menuObj)
+{
+    state.selected := true
+    SpawnSplit(profileId)
+}
+
 ; Helper: Spawns the initial terminal window on target monitor (handling welcome banner if configured)
 LaunchNewTerminal(targetMon)
 {
-    global g_MultiMonitorMode, g_Workspaces, g_LayoutLock
+    global g_MultiMonitorMode, g_Workspaces, g_LayoutLock, g_HwndProfile
     g_LayoutLock++
     try
     {
         oldWindows := GetAlacrittyWindows()
 
-        if (!LaunchTerminalProcess())
+        effectiveId := LaunchTerminalProcess()
+        if (effectiveId == "")
             return
 
         firstHwnd := 0
@@ -2045,6 +2656,9 @@ LaunchNewTerminal(targetMon)
                     break
             }
         }
+
+        if (firstHwnd)
+            g_HwndProfile[firstHwnd] := (effectiveId == "legacy") ? "" : effectiveId
 
         if (g_MultiMonitorMode == "isolated" && firstHwnd && WinExist("ahk_id " firstHwnd))
         {
@@ -2344,10 +2958,11 @@ ToggleVisor()
 }
 
 ; Spawns a new split terminal, dynamically re-tiles into grid, and shifts focus to the new split
-SpawnSplit()
+SpawnSplit(profileId := "")
 {
     global g_AlacrittyOrder, g_TwoPaneLayout, g_TileLayout, g_SinglePaneSide
     global g_MultiMonitorMode, g_Workspaces, g_LayoutLock
+    global g_HwndProfile, g_ShellProfiles, g_DefaultShell
 
     g_LayoutLock++
     try
@@ -2371,7 +2986,9 @@ SpawnSplit()
         }
 
         allBefore := GetAlacrittyWindows()
-        if (!LaunchTerminalProcess())
+        resolvedProfile := ResolveRequestedProfileId(profileId, activeHwnd, g_HwndProfile, g_ShellProfiles, g_DefaultShell)
+        effectiveId := LaunchTerminalProcess(resolvedProfile)
+        if (effectiveId == "")
             return
 
         ArmWatchdogFast()
@@ -2404,6 +3021,9 @@ SpawnSplit()
                     break
             }
         }
+
+        if (newHwnd)
+            g_HwndProfile[newHwnd] := (effectiveId == "legacy") ? "" : effectiveId
 
         if (g_MultiMonitorMode == "isolated")
         {
@@ -2811,8 +3431,12 @@ WatchPaneClose(hwnd)
 
 UnwatchPaneClose(hwnd)
 {
-    global g_PaneWatchers
-    if (!hwnd || !g_PaneWatchers.Has(hwnd))
+    global g_PaneWatchers, g_HwndProfile
+    if (!hwnd)
+        return
+    if (g_HwndProfile.Has(hwnd))
+        g_HwndProfile.Delete(hwnd)
+    if (!g_PaneWatchers.Has(hwnd))
         return
     hHook := g_PaneWatchers.Delete(hwnd)
     if (hHook)
@@ -2848,9 +3472,13 @@ OnPaneDestroyEvent(hWinEventHook, event, hwnd, idObject, idChild, idEventThread,
 
 OnPaneClosed(hwnd)
 {
-    global g_LayoutLock, g_Workspaces
+    global g_LayoutLock, g_Workspaces, g_HwndProfile, g_ToolWindowMeta
 
     UnwatchPaneClose(hwnd)
+    if (g_HwndProfile.Has(hwnd))
+        g_HwndProfile.Delete(hwnd)
+    if (g_ToolWindowMeta.Has(hwnd))
+        g_ToolWindowMeta.Delete(hwnd)
     if (WinExist("ahk_id " hwnd))
         return
     if (g_LayoutLock > 0)
@@ -2939,6 +3567,29 @@ ArmWatchdogFast()
     ApplyWatchdogInterval()
 }
 
+; Drops profile and taskbar-style metadata for panes that vanished without a
+; destroy event.
+PruneHwndProfiles()
+{
+    global g_HwndProfile, g_ToolWindowMeta
+    dead := []
+    for hwnd, profileId in g_HwndProfile
+    {
+        if (!WinExist("ahk_id " hwnd))
+            dead.Push(hwnd)
+    }
+    for hwnd in dead
+        g_HwndProfile.Delete(hwnd)
+    deadMeta := []
+    for hwnd, meta in g_ToolWindowMeta
+    {
+        if (!WinExist("ahk_id " hwnd))
+            deadMeta.Push(hwnd)
+    }
+    for hwnd in deadMeta
+        g_ToolWindowMeta.Delete(hwnd)
+}
+
 ; Switches the timer between fast and idle based on g_WatchdogFastUntil, but only
 ; when the interval actually changes, so the timer is not reset every tick.
 ApplyWatchdogInterval()
@@ -3006,6 +3657,13 @@ ReconcileWorkAreas()
                     g_MonitorDescriptors[ws.monId].dpi := dpi
                 LogWrite("INFO", "dpi: " . key . " -> " . dpi)
             }
+            ; Catch a style dropped by an Alacritty config reload or a DPI-only
+            ; change that did not trigger a retile/move.
+            for hwnd in ws.windows
+            {
+                if (WinExist("ahk_id " hwnd))
+                    ApplyPaneTaskbarStyle(hwnd)
+            }
         }
     } finally {
         g_Reconciling := false
@@ -3018,7 +3676,7 @@ WatchdogCheck()
 {
     global g_LayoutLock, g_MultiMonitorMode, g_Workspaces, g_Dividers, g_AlacrittyOrder
     global g_TileLayout, g_TwoPaneLayout, g_SinglePaneSide
-    global g_NextWorkAreaCheck, g_Reconciling
+    global g_NextWorkAreaCheck, g_Reconciling, g_HwndProfile
     DetectHiddenWindows true
 
     ; Restore the idle timer once the fast window expires; never resets it per tick.
@@ -3026,6 +3684,8 @@ WatchdogCheck()
 
     if (g_LayoutLock > 0)
         return
+
+    PruneHwndProfiles()
 
     ; Low-frequency work-area / DPI reconciliation pass.
     if (A_TickCount >= g_NextWorkAreaCheck)
@@ -3072,6 +3732,7 @@ WatchdogCheck()
     if (allWindows.Length == 0)
     {
         ClearDividers(0)
+        g_HwndProfile := Map()
         if (g_MultiMonitorMode == "isolated")
         {
             for key, ws in g_Workspaces
@@ -3235,6 +3896,236 @@ WatchdogCheck()
     }
 }
 
+; -------------------------------------------------------------
+; Settings menu & config reset helpers (IDEA-005 Phase 1)
+; -------------------------------------------------------------
+; Pure: builds the timestamped backup path installed by the installer policy
+; (<path>.<yyyyMMdd-HHmmss>.bak). Kept separate so Phase 2 can reuse it.
+FormatConfigBackupPath(path, stamp)
+{
+    return path . "." . stamp . ".bak"
+}
+
+; Pure: deployed factory template name for a settings target ("ini" | "toml").
+GetSettingsDefaultTemplateName(kind)
+{
+    if (kind == "ini")
+        return "config.ini.default"
+    if (kind == "toml")
+        return "alacritty.toml.default"
+    return ""
+}
+
+; Resolves the config/template locations without creating or editing anything.
+GetSettingsPaths()
+{
+    global g_ConfigFile
+    appData := EnvGet("APPDATA")
+
+    if (g_ConfigFile != "")
+        iniPath := g_ConfigFile
+    else if (appData != "")
+        iniPath := appData . "\alacritty\config.ini"
+    else
+        iniPath := A_ScriptDir . "\config.ini"
+
+    appDataToml := (appData != "") ? appData . "\alacritty\alacritty.toml" : A_ScriptDir . "\alacritty.toml"
+    localToml := A_ScriptDir . "\alacritty.toml"
+    if FileExist(appDataToml)
+        tomlPath := appDataToml
+    else if FileExist(localToml)
+        tomlPath := localToml
+    else
+        tomlPath := appDataToml
+
+    dir := ""
+    SplitPath(iniPath, &dir)
+    if (StrLen(dir) > 3 && SubStr(dir, -1) == "\")
+        dir := SubStr(dir, 1, StrLen(dir) - 1)
+    separator := (SubStr(dir, -1) == "\") ? "" : "\"
+
+    return {
+        ini: iniPath,
+        toml: tomlPath,
+        dir: dir,
+        iniTemplate: dir . separator . "config.ini.default",
+        tomlTemplate: dir . separator . "alacritty.toml.default"
+    }
+}
+
+; Copies an existing target to a timestamped .bak beside it. Returns
+; {ok, backupPath, error}; a missing target needs no backup and returns ok.
+BackupSettingsFile(path, stamp := "")
+{
+    if !FileExist(path)
+        return { ok: true, backupPath: "", error: "" }
+    if (stamp == "")
+        stamp := FormatTime(, "yyyyMMdd-HHmmss")
+    backupPath := FormatConfigBackupPath(path, stamp)
+    try {
+        FileCopy(path, backupPath, true)
+    } catch as err {
+        LogWrite("WARN", "settings: backup failed for " . path . ": " . err.Message)
+        return { ok: false, backupPath: backupPath, error: err.Message }
+    }
+    LogWrite("INFO", "settings: backup written: " . backupPath)
+    return { ok: true, backupPath: backupPath, error: "" }
+}
+
+; Byte-preserving atomic replace: copy the template next to the target under a
+; PID-suffixed temp name, then move it over the target. Never parses or rewrites
+; the file, so encoding/BOM/CRLF and comments stay intact; a failure removes the
+; temp file and leaves the existing target untouched.
+ReplaceSettingsFileAtomic(target, templatePath)
+{
+    if !FileExist(templatePath)
+        return { ok: false, error: "default template not found: " . templatePath }
+    tempPath := target . ".tmp-" . DllCall("GetCurrentProcessId")
+    try {
+        FileCopy(templatePath, tempPath, true)
+    } catch as err {
+        try {
+            if FileExist(tempPath)
+                FileDelete(tempPath)
+        }
+        LogWrite("WARN", "settings: temp copy failed for " . target . ": " . err.Message)
+        return { ok: false, error: err.Message }
+    }
+    try {
+        FileMove(tempPath, target, true)
+    } catch as err {
+        try {
+            if FileExist(tempPath)
+                FileDelete(tempPath)
+        }
+        LogWrite("WARN", "settings: atomic replace failed for " . target . ": " . err.Message)
+        return { ok: false, error: err.Message }
+    }
+    return { ok: true, error: "" }
+}
+
+; Fresh Settings submenu (tray attaches one instance; hotkey builds its own).
+BuildSettingsMenu()
+{
+    menu := Menu()
+    menu.Add("Open config.ini", (*) => OpenSettingsTarget("ini"))
+    menu.Add("Open alacritty.toml", (*) => OpenSettingsTarget("toml"))
+    menu.Add("Open config folder", (*) => OpenSettingsTarget("folder"))
+    menu.Add()
+    menu.Add("Reload configuration", (*) => Reload())
+    menu.Add()
+    menu.Add("Reset config.ini" . Chr(0x2026), (*) => ResetSettingsConfig("ini"))
+    menu.Add("Reset alacritty.toml" . Chr(0x2026), (*) => ResetSettingsConfig("toml"))
+    return menu
+}
+
+; Transient Settings popup for the global hotkey (Alt + Ctrl + S).
+ShowSettingsMenu()
+{
+    menu := BuildSettingsMenu()
+    try {
+        menu.Show()
+    } finally {
+        try menu.Delete()
+    }
+}
+
+; Opens config.ini, alacritty.toml or the config folder. Never creates or edits a
+; config file: a missing file shows a message instead.
+OpenSettingsTarget(kind)
+{
+    paths := GetSettingsPaths()
+    if (kind == "folder")
+    {
+        try {
+            if !DirExist(paths.dir)
+                DirCreate(paths.dir)
+            Run('explorer.exe "' . paths.dir . '"')
+        } catch as err {
+            LogWrite("WARN", "settings: could not open folder " . paths.dir . ": " . err.Message)
+            MsgBox("Could not open " . paths.dir . ":`n`n" . err.Message, "Quake Alacritty", "Icon!")
+        }
+        return
+    }
+    target := (kind == "toml") ? paths.toml : paths.ini
+    if !FileExist(target)
+    {
+        LogWrite("INFO", "settings: open skipped; file missing: " . target)
+        MsgBox("No " . ((kind == "toml") ? "alacritty.toml" : "config.ini") . " found at:`n`n" . target . "`n`nRe-run the installer to create it, or use Reset from the Settings menu to restore the factory copy.", "Quake Alacritty", "Iconi")
+        return
+    }
+    try Run('notepad.exe "' . target . '"')
+    catch as err {
+        LogWrite("WARN", "settings: could not open " . target . ": " . err.Message)
+        MsgBox("Could not open " . target . ":`n`n" . err.Message, "Quake Alacritty", "Icon!")
+    }
+}
+
+; Confirm, back up, then atomically replace a config from the deployed factory
+; template. Fails closed on a missing template, failed backup or failed replace.
+ResetSettingsConfig(kind)
+{
+    global g_ConfigFile
+    paths := GetSettingsPaths()
+    target := (kind == "toml") ? paths.toml : paths.ini
+    templatePath := (kind == "toml") ? paths.tomlTemplate : paths.iniTemplate
+    displayName := (kind == "toml") ? "alacritty.toml" : "config.ini"
+
+    if !FileExist(templatePath)
+    {
+        LogWrite("WARN", "settings: reset failed; default template missing: " . templatePath)
+        MsgBox("Cannot reset " . displayName . " because its factory template is missing:`n`n" . templatePath . "`n`nRe-run the installer to restore the default templates. No files were changed.", "Quake Alacritty", "Icon!")
+        return
+    }
+
+    stamp := FormatTime(, "yyyyMMdd-HHmmss")
+    backupPath := FormatConfigBackupPath(target, stamp)
+    if (kind == "toml")
+        postReset := "Alacritty live-reloads styling immediately; [terminal.shell] and new-pane shell settings apply only to new panes."
+    else
+        postReset := "The first-run marker will be cleared and Quake Alacritty will reload its configuration."
+    confirmText := "Reset " . target . " to factory defaults?`n`nCurrent file (if present) will be backed up to:`n" . backupPath . "`n`n" . postReset
+    if (MsgBox(confirmText, "Quake Alacritty", "YesNo Default2 Icon?") != "Yes")
+        return
+
+    backup := BackupSettingsFile(target, stamp)
+    if (!backup.ok)
+    {
+        MsgBox("Could not back up " . target . " to:`n`n" . backup.backupPath . "`n`n" . backup.error . "`n`nNo files were changed.", "Quake Alacritty", "Icon!")
+        return
+    }
+
+    replaced := ReplaceSettingsFileAtomic(target, templatePath)
+    if (!replaced.ok)
+    {
+        MsgBox("Could not reset " . target . ":`n`n" . replaced.error . "`n`nThe existing file was left unchanged.", "Quake Alacritty", "Icon!")
+        return
+    }
+
+    backupNote := (backup.backupPath != "") ? backup.backupPath : "none (no previous file)"
+    LogWrite("INFO", "settings: reset " . target . " from " . templatePath . "; backup: " . backupNote)
+
+    if (kind == "toml")
+    {
+        MsgBox("Reset " . target . " to factory defaults.`n`nBackup: " . backupNote . "`n`nAlacritty live-reloads styling automatically. [terminal.shell] and new-pane shell settings apply only to new panes.", "Quake Alacritty", "Iconi")
+        return
+    }
+
+    markerPath := FirstRunMarkerPath()
+    try {
+        if FileExist(markerPath)
+        {
+            FileDelete(markerPath)
+            LogWrite("INFO", "settings: cleared first-run marker " . markerPath)
+        }
+    } catch as err {
+        LogWrite("WARN", "settings: could not clear first-run marker " . markerPath . ": " . err.Message)
+    }
+
+    MsgBox("Reset " . target . " to factory defaults.`n`nBackup: " . backupNote . "`n`nReloading Quake Alacritty now.", "Quake Alacritty", "Iconi")
+    Reload()
+}
+
 ; Configures the system notification area (tray) context menu
 SetupTrayMenu()
 {
@@ -3246,6 +4137,7 @@ SetupTrayMenu()
     tray.Add()
     tray.Add("Report Bug / Request Feature", (*) => Run("https://github.com/orgNero/quake-alacritty/issues/new/choose"))
     tray.Add("Documentation & Shortcuts", (*) => Run("https://github.com/orgNero/quake-alacritty#readme"))
+    tray.Add("Settings", BuildSettingsMenu())
     tray.Add()
     tray.Add("Open log", (*) => OpenLogFile())
     tray.Add("Copy diagnostics", (*) => CopyDiagnostics())
@@ -3293,7 +4185,8 @@ CopyDiagnostics()
 BuildDiagnosticsText()
 {
     global g_AppVersion, g_ConfigFile, g_LogPath, g_ConfigWarnings, g_BindingFailures
-    global g_MultiMonitorMode, g_ShowHelpOnStart, g_FirstRun
+    global g_MultiMonitorMode, g_ShowHelpOnStart, g_FirstRun, g_DefaultShell, g_ShellProfiles
+    global g_HideFromTaskbar, g_ToolWindowMeta
 
     lines := []
     lines.Push("Quake Alacritty v" . g_AppVersion)
@@ -3301,7 +4194,25 @@ BuildDiagnosticsText()
     lines.Push("Windows " . A_OSVersion)
     lines.Push("Mode: " . g_MultiMonitorMode . "; ShowHelpOnStart=" . g_ShowHelpOnStart . "; FirstRun pending=" . (g_FirstRun ? "yes" : "no"))
     lines.Push("Shell: " . GetConfiguredShell())
+    resolvedDefaultShell := ResolveEffectiveProfileId(g_ShellProfiles, g_DefaultShell)
+    lines.Push("Default shell: " . ((resolvedDefaultShell != "") ? resolvedDefaultShell : "legacy (alacritty.toml)"))
+    profileSummaries := []
+    for id in ["powershell", "wsl", "gitbash", "cmd"]
+    {
+        if (!g_ShellProfiles.Has(id))
+            continue
+        p := g_ShellProfiles[id]
+        profileSummaries.Push(id . "=" . ScrubDiagnosticPath(String(p.program)) . " [" . String(p.label) . "]")
+    }
+    lines.Push("Shell profiles: " . ((profileSummaries.Length > 0) ? JoinArray(profileSummaries, "; ") : "none"))
     lines.Push("Panes: " . GetAlacrittyWindows().Length . " window(s)")
+    styledPanes := 0
+    for hwnd, meta in g_ToolWindowMeta
+    {
+        if (hwnd && WinExist("ahk_id " hwnd))
+            styledPanes += 1
+    }
+    lines.Push("Taskbar: HideFromTaskbar=" . (g_HideFromTaskbar ? "on" : "off") . "; styled panes=" . styledPanes)
     lines.Push("Monitors: " . MonitorGetCount())
     Loop MonitorGetCount() {
         MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
@@ -3427,12 +4338,220 @@ EmitSelfTest(key, value)
     FileAppend("selftest." . key . "=" . cleanValue . "`n", "*")
 }
 
+; Golden shell profile test helper and vector runner (no launches).
+QuakeTestProfile(id, label, program, args := "", startDir := "", linuxStartDir := "~", wslDistro := "")
+{
+    return { id: id, label: label, program: program, args: args, startDir: startDir, linuxStartDir: linuxStartDir, wslDistro: wslDistro }
+}
+
+QShellCase(state, name, ok, detail := "")
+{
+    state.cases += 1
+    if (!ok)
+    {
+        state.failures += 1
+        if (state.firstFailure == "")
+            state.firstFailure := name . (detail != "" ? ": " . detail : "")
+    }
+}
+
+QTaskbarCase(state, name, ok, detail := "")
+{
+    state.cases += 1
+    if (!ok)
+    {
+        state.failures += 1
+        if (state.firstFailure == "")
+            state.firstFailure := name . (detail != "" ? ": " . detail : "")
+    }
+}
+
+QSettingsCase(state, name, ok, detail := "")
+{
+    state.cases += 1
+    if (!ok)
+    {
+        state.failures += 1
+        if (state.firstFailure == "")
+            state.firstFailure := name . (detail != "" ? ": " . detail : "")
+    }
+}
+
+; Pure golden cases for the settings path/backup helpers. Runs no file I/O.
+QuakeSettingsSelfTest()
+{
+    state := { cases: 0, failures: 0, firstFailure: "" }
+
+    stamp := "20261217-085500"
+    iniBackup := FormatConfigBackupPath("C:\Users\Jane Doe\AppData\Roaming\alacritty\config.ini", stamp)
+    QSettingsCase(state, "backup path for config.ini with spaces",
+        iniBackup == "C:\Users\Jane Doe\AppData\Roaming\alacritty\config.ini.20261217-085500.bak", iniBackup)
+
+    tomlBackup := FormatConfigBackupPath("C:\Users\Jane Doe\AppData\Roaming\alacritty\alacritty.toml", "20261231-235959")
+    QSettingsCase(state, "backup path for alacritty.toml with spaces",
+        tomlBackup == "C:\Users\Jane Doe\AppData\Roaming\alacritty\alacritty.toml.20261231-235959.bak", tomlBackup)
+
+    QSettingsCase(state, "ini default template name",
+        GetSettingsDefaultTemplateName("ini") == "config.ini.default", GetSettingsDefaultTemplateName("ini"))
+
+    QSettingsCase(state, "toml default template name",
+        GetSettingsDefaultTemplateName("toml") == "alacritty.toml.default", GetSettingsDefaultTemplateName("toml"))
+
+    QSettingsCase(state, "unknown template kind is empty",
+        GetSettingsDefaultTemplateName("other") == "", GetSettingsDefaultTemplateName("other"))
+
+    return { cases: state.cases, failures: state.failures, firstFailure: state.firstFailure }
+}
+
+; Pure golden cases for the taskbar declutter model: parser defaults/valid/
+; invalid+warning and extended-style set/clear/preserve/restore/idempotence.
+; Runs no Win32 calls and writes nothing.
+QuakeTaskbarSelfTest()
+{
+    state := { cases: 0, failures: 0, firstFailure: "" }
+
+    absent := ResolveHideFromTaskbarValue("")
+    QTaskbarCase(state, "parser empty -> off, no warning",
+        absent.enabled == false && absent.warning == "", absent.warning)
+
+    on := ResolveHideFromTaskbarValue(" On ")
+    QTaskbarCase(state, "parser on is trimmed and case-insensitive",
+        on.enabled == true && on.warning == "", on.warning)
+
+    off := ResolveHideFromTaskbarValue("OFF")
+    QTaskbarCase(state, "parser off is case-insensitive",
+        off.enabled == false && off.warning == "", off.warning)
+
+    bad := ResolveHideFromTaskbarValue("yes")
+    QTaskbarCase(state, "parser invalid -> off with warning",
+        bad.enabled == false && bad.warning == "HideFromTaskbar=yes is not on|off; using off.",
+        bad.warning)
+
+    orig := 0x00080008  ; 0x80000 + 0x8 unrelated style bits preserved
+    hidden := ComputeHiddenTaskbarExStyle(0x00040008)
+    QTaskbarCase(state, "hidden sets toolwindow and clears appwindow",
+        hidden == 0x88, Format("0x{:X}", hidden))
+
+    QTaskbarCase(state, "hidden preserves unrelated style bits",
+        (ComputeHiddenTaskbarExStyle(orig) & orig) == (orig & ~0x80) && (ComputeHiddenTaskbarExStyle(orig) & 0x80) != 0)
+
+    QTaskbarCase(state, "hidden is idempotent",
+        ComputeHiddenTaskbarExStyle(hidden) == hidden)
+
+    restoredApp := ComputeRestoredTaskbarExStyle(0x88, true)
+    QTaskbarCase(state, "restore puts appwindow back when originally present",
+        restoredApp == 0x40008, Format("0x{:X}", restoredApp))
+
+    restoredPlain := ComputeRestoredTaskbarExStyle(0x88, false)
+    QTaskbarCase(state, "restore clears toolwindow without appwindow",
+        restoredPlain == 0x8, Format("0x{:X}", restoredPlain))
+
+    roundTrip := ComputeRestoredTaskbarExStyle(ComputeHiddenTaskbarExStyle(0x00040008), true)
+    QTaskbarCase(state, "hide/restore round-trips original ex-style",
+        roundTrip == 0x00040008, Format("0x{:X}", roundTrip))
+
+    return { cases: state.cases, failures: state.failures, firstFailure: state.firstFailure }
+}
+
+; Pure golden cases for the shell profile model: precedence, legacy fallback,
+; WSL argv/workingDir, quoting, CMD help suppression, inheritance, missing
+; program and StartDir defaults. Runs no processes and writes nothing.
+QuakeShellProfileSelfTest()
+{
+    state := { cases: 0, failures: 0, firstFailure: "" }
+
+    profiles := Map(
+        "powershell", QuakeTestProfile("powershell", "PowerShell", "powershell.exe"),
+        "wsl", QuakeTestProfile("wsl", "WSL", "wsl.exe", "~"),
+        "gitbash", QuakeTestProfile("gitbash", "Git Bash", "C:\Program Files\Git\bin\bash.exe", "--login -i"),
+        "cmd", QuakeTestProfile("cmd", "Command Prompt", "cmd.exe")
+    )
+
+    QShellCase(state, "config DefaultShell beats legacy toml",
+        ResolveEffectiveProfileId(profiles, "powershell") == "powershell")
+    QShellCase(state, "absent DefaultShell falls back to legacy",
+        ResolveEffectiveProfileId(profiles, "") == "")
+    QShellCase(state, "unknown DefaultShell falls back to legacy",
+        ResolveEffectiveProfileId(profiles, "fish") == "")
+
+    emptyProfiles := Map("powershell", QuakeTestProfile("powershell", "PowerShell", ""))
+    QShellCase(state, "empty Program falls back to legacy",
+        ResolveEffectiveProfileId(emptyProfiles, "powershell") == "")
+
+    QShellCase(state, "missing program path resolves empty",
+        ResolveProgramPath("C:\QuakeSelfTestMissing\nosuch-shell.exe") == "")
+
+    wslNoDistro := BuildShellLaunchArgs(profiles["wsl"], false, "", "none")
+    QShellCase(state, "WSL args without distro",
+        wslNoDistro.args == '-e "wsl.exe" ~' && wslNoDistro.workingDir == "" && wslNoDistro.useWslEnv == true,
+        wslNoDistro.args)
+
+    wslDistroProfile := QuakeTestProfile("wsl", "WSL", "wsl.exe", "~", "", "/home/test", "Ubuntu-22.04")
+    wslWithDistro := BuildShellLaunchArgs(wslDistroProfile, false, "", "none")
+    QShellCase(state, "WSL args with distro",
+        wslWithDistro.args == '-e "wsl.exe" -d "Ubuntu-22.04" /home/test' && wslWithDistro.workingDir == "",
+        wslWithDistro.args)
+
+    bashLaunch := BuildShellLaunchArgs(profiles["gitbash"], false, "", "none")
+    QShellCase(state, "Git Bash path with spaces quoted",
+        bashLaunch.args == '-e "C:\Program Files\Git\bin\bash.exe" --login -i',
+        bashLaunch.args)
+
+    welcome := BuildShellLaunchArgs(profiles["powershell"], true, "C:\Users\me\welcome.ps1", "tip")
+    QShellCase(state, "PowerShell welcome command",
+        welcome.args == '-e "powershell.exe" -NoLogo -NoExit -ExecutionPolicy Bypass -File "C:\Users\me\welcome.ps1" -TipOnly -Startup' && welcome.helpMode == "",
+        welcome.args)
+
+    cmdLaunch := BuildShellLaunchArgs(profiles["cmd"], true, "C:\Users\me\welcome.ps1", "tip")
+    QShellCase(state, "CMD gets no help or env",
+        cmdLaunch.args == '-e "cmd.exe"' && cmdLaunch.helpMode == "" && cmdLaunch.useWslEnv == false,
+        cmdLaunch.args)
+
+    bashHelp := BuildShellLaunchArgs(profiles["gitbash"], true, "", "banner")
+    QShellCase(state, "Bash passes help mode via env",
+        bashHelp.helpMode == "banner" && bashHelp.useWslEnv == false, bashHelp.helpMode)
+    QShellCase(state, "WSL enables WSLENV and help mode",
+        wslNoDistro.useWslEnv == true && BuildShellLaunchArgs(profiles["wsl"], true, "", "tip").helpMode == "tip")
+
+    hwndDefault := Map(100, "powershell")
+    QShellCase(state, "inheritance default focused -> default",
+        ResolveRequestedProfileId("", 100, hwndDefault, profiles, "powershell") == "powershell")
+
+    hwndNonDefault := Map(100, "wsl")
+    QShellCase(state, "inheritance non-default focused -> focused profile",
+        ResolveRequestedProfileId("", 100, hwndNonDefault, profiles, "powershell") == "wsl")
+    QShellCase(state, "explicit profile beats inheritance",
+        ResolveRequestedProfileId("cmd", 100, hwndNonDefault, profiles, "powershell") == "cmd")
+    QShellCase(state, "missing focused mapping -> default",
+        ResolveRequestedProfileId("", 200, hwndNonDefault, profiles, "powershell") == "powershell")
+
+    defaultStart := BuildShellLaunchArgs(profiles["cmd"], false, "", "none")
+    QShellCase(state, "StartDir default follows StartingDirectory",
+        defaultStart.workingDir == GetStartingDirectory(), defaultStart.workingDir)
+
+    tempEnv := EnvGet("TEMP")
+    if (tempEnv != "" && DirExist(tempEnv))
+    {
+        customDir := QuakeTestProfile("cmd", "Command Prompt", "cmd.exe", "", "%TEMP%")
+        customLaunch := BuildShellLaunchArgs(customDir, false, "", "none")
+        QShellCase(state, "StartDir expands environment variables",
+            customLaunch.workingDir == ResolveStartDirectory(tempEnv), customLaunch.workingDir)
+    }
+    else
+    {
+        QShellCase(state, "StartDir expands environment variables", true)
+    }
+
+    return { cases: state.cases, failures: state.failures, firstFailure: state.firstFailure }
+}
+
 ; Development/diagnostic self-test runner. Verifies configuration parsing,
 ; hotkey bindings, shell resolution and window discovery without side effects.
 RunSelfTest()
 {
     global g_AppVersion, g_ConfigFile, g_BindingFailures, g_ConfigWarnings, g_TileLayout, g_TwoPaneLayout
     global g_WATCHDOG_IDLE_MS, g_WATCHDOG_FAST_MS, g_WORKAREA_CHECK_MS
+    global g_DefaultShell, g_ShellProfiles, g_HideFromTaskbar
 
     LoadConfig()
     ReadAppVersion()
@@ -3444,12 +4563,16 @@ RunSelfTest()
     EmitSelfTest("monitors", MonitorGetCount())
     EmitSelfTest("windows", GetAlacrittyWindows().Length)
     EmitSelfTest("shell", GetConfiguredShellInfo().program)
+    resolvedDefaultShell := ResolveEffectiveProfileId(g_ShellProfiles, g_DefaultShell)
+    EmitSelfTest("defaultShell", (resolvedDefaultShell != "") ? resolvedDefaultShell : "legacy")
+    EmitSelfTest("profileCount", g_ShellProfiles.Count)
     EmitSelfTest("wslenvMerged", BuildWslEnv(EnvGet("WSLENV")))
-    EmitSelfTest("bindings_total", 17)
+    EmitSelfTest("bindings_total", 19)
     EmitSelfTest("bindingFailures", g_BindingFailures.Length)
     EmitSelfTest("configWarnings", g_ConfigWarnings.Length)
     EmitSelfTest("tileLayout", g_TileLayout)
     EmitSelfTest("twoPaneLayout", g_TwoPaneLayout)
+    EmitSelfTest("hideFromTaskbar", g_HideFromTaskbar ? "on" : "off")
 
     geo := QuakeGeometrySelfTest()
     EmitSelfTest("geometry_cases", geo.cases)
@@ -3468,6 +4591,24 @@ RunSelfTest()
     EmitSelfTest("direction_failures", dr.failures)
     if (dr.failures > 0)
         EmitSelfTest("direction_firstFailure", dr.firstFailure)
+
+    sp := QuakeShellProfileSelfTest()
+    EmitSelfTest("profile_cases", sp.cases)
+    EmitSelfTest("profile_failures", sp.failures)
+    if (sp.failures > 0)
+        EmitSelfTest("profile_firstFailure", sp.firstFailure)
+
+    tb := QuakeTaskbarSelfTest()
+    EmitSelfTest("taskbar_cases", tb.cases)
+    EmitSelfTest("taskbar_failures", tb.failures)
+    if (tb.failures > 0)
+        EmitSelfTest("taskbar_firstFailure", tb.firstFailure)
+
+    st := QuakeSettingsSelfTest()
+    EmitSelfTest("settings_cases", st.cases)
+    EmitSelfTest("settings_failures", st.failures)
+    if (st.failures > 0)
+        EmitSelfTest("settings_firstFailure", st.firstFailure)
 
     descs := GetMonitorDescriptors()
     EmitSelfTest("monitor_count", descs.Length)
@@ -3505,7 +4646,7 @@ RunSelfTest()
 
     EmitSelfTest("workspace_map", 1)
 
-    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && descs.Length == MonitorGetCount() && cbOk == 1 && workAreaStable == 1) ? 1 : 0
+    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && sp.failures == 0 && tb.failures == 0 && st.failures == 0 && descs.Length == MonitorGetCount() && cbOk == 1 && workAreaStable == 1) ? 1 : 0
     EmitSelfTest("ok", ok)
 
     ExitApp(ok == 1 ? 0 : 1)
@@ -3565,8 +4706,12 @@ MaybeCheckForUpdates()
 ; logoff) never leaves orphan click-through windows behind.
 CleanupOnExit(ExitReason, ExitCode)
 {
+    global g_HwndProfile, g_ToolWindowMeta
     try ClearDividers(0)
+    try RevertAllPaneTaskbarStyles()
     try UnwatchAllPanes()
+    g_HwndProfile := Map()
+    g_ToolWindowMeta := Map()
 }
 
 ; WM_CLOSE to the script's main window (used by install.ps1 / uninstall.ps1 for a

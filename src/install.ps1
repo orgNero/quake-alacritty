@@ -200,6 +200,41 @@ function Backup-QuakeConfigOnce {
     return $backupPath
 }
 
+# Deploys the factory-reset template copies next to the user configs
+# (config.ini.default / alacritty.toml.default). Refreshed on every run from the
+# shipped templates; the Settings menu resets from these exact byte copies.
+# Kept as one helper so managed-defaults integration can supply the
+# version-aware alacritty.toml content without refactoring Step 5.
+function Update-QuakeDefaultConfigCopies {
+    param(
+        [string]$SourceDir,
+        [string]$TargetDir
+    )
+
+    $copies = @(
+        @{ Source = "config.ini"; Destination = "config.ini.default" },
+        @{ Source = "alacritty.toml"; Destination = "alacritty.toml.default" }
+    )
+    foreach ($copy in $copies) {
+        $source = Join-Path $SourceDir $copy.Source
+        $destination = Join-Path $TargetDir $copy.Destination
+        if (-not (Test-Path $source)) {
+            Write-Warning "  Skipping missing source file: $($copy.Source)"
+            continue
+        }
+        if ($UseSymlinks) {
+            if (Test-ShouldApply "Symlink $($copy.Destination) -> $destination") {
+                if (Test-Path $destination) { Remove-Item $destination -Force }
+                New-Item -ItemType SymbolicLink -Path $destination -Target $source -Force | Out-Null
+                Write-Host "  [Link] $($copy.Destination) -> $destination" -ForegroundColor Green
+            }
+        } elseif (Test-ShouldApply "Copy $($copy.Destination) -> $destination") {
+            Copy-Item -Path $source -Destination $destination -Force
+            Write-Host "  [Copy] $($copy.Destination) -> $destination" -ForegroundColor Green
+        }
+    }
+}
+
 function Set-QuakeTomlShellBlock {
     param(
         [string]$Content,
@@ -714,6 +749,9 @@ function Find-GitBashPath {
 
 $gitBashPath = Find-GitBashPath
 
+$pwshCommand = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+$pwshPath = if ($pwshCommand -and $pwshCommand.Source) { $pwshCommand.Source } else { "" }
+
 if ($isInteractive -and -not $selectedShell) {
     Write-Host "`n[2/4] Choose your default terminal shell:" -ForegroundColor Yellow
     Write-Host "  [1] PowerShell (Default - Windows PowerShell / pwsh)" -ForegroundColor Cyan
@@ -745,7 +783,7 @@ if ($shellWasChosen) {
             Write-Warning "WSL was selected, but 'wsl.exe' was not found in PATH. You may need to run 'wsl --install'."
         }
     } elseif ($selectedShell -eq "pwsh") {
-        if (-not (Get-Command pwsh.exe -ErrorAction SilentlyContinue)) {
+        if (-not $pwshPath) {
             Write-Warning "PowerShell 7 (pwsh.exe) was selected, but was not found in PATH. Falling back to Windows PowerShell (powershell.exe)."
             $selectedShell = "powershell"
         }
@@ -850,6 +888,8 @@ foreach ($file in $appFiles) {
     }
 }
 
+Update-QuakeDefaultConfigCopies -SourceDir $SourceDir -TargetDir $TargetDir
+
 # A stale update-check cache would keep advertising the version we just deployed.
 $updateCachePath = Join-Path $TargetDir ".update-check.json"
 if (-not $DryRun -and (Test-Path $updateCachePath)) {
@@ -914,7 +954,170 @@ if ((-not $destIniExisted -or $ResetConfig) -and (Test-ShouldApply "Clear the fi
 # -----------------------------------------------------------------------------
 # Step 6: Merge Missing config.ini Keys & Configure Preferred Shell
 # -----------------------------------------------------------------------------
+function Get-QuakeIniSectionKeys {
+    param(
+        [AllowEmptyString()][string]$Content,
+        [string]$Section
+    )
+    $keys = New-Object 'System.Collections.Generic.HashSet[string]'
+    $target = $Section.Trim().ToLowerInvariant()
+    $current = ""
+    foreach ($line in @($Content -split "`r?`n")) {
+        if ($line -match '^\s*\[([^\]]+)\]') {
+            $current = $matches[1].Trim().ToLowerInvariant()
+            continue
+        }
+        if ($current -ne $target) { continue }
+        if ($line -match '^\s*([^=;#\s\[][^=]*?)\s*=') {
+            [void]$keys.Add($matches[1].Trim().ToLowerInvariant())
+        }
+    }
+    return ,$keys
+}
+
+function Get-QuakeIniKeyValue {
+    param(
+        [AllowEmptyString()][string]$Content,
+        [string]$Section,
+        [string]$Key
+    )
+    $targetSection = $Section.Trim().ToLowerInvariant()
+    $targetKey = $Key.Trim().ToLowerInvariant()
+    $current = ""
+    foreach ($line in @($Content -split "`r?`n")) {
+        if ($line -match '^\s*\[([^\]]+)\]') {
+            $current = $matches[1].Trim().ToLowerInvariant()
+            continue
+        }
+        if ($current -ne $targetSection) { continue }
+        if ($line -match '^\s*([^=;#\s\[][^=]*?)\s*=\s*(.*)$') {
+            if ($matches[1].Trim().ToLowerInvariant() -eq $targetKey) {
+                return $matches[2]
+            }
+        }
+    }
+    return $null
+}
+
 $templateIni = Join-Path $SourceDir "config.ini"
+
+# Seed shell profile sections and [General] DefaultShell. Missing keys are
+# appended; existing profile keys are never overwritten (an explicit -Shell
+# pwsh may refresh a template-default powershell Program so PowerShell 7
+# actually launches through the profile).
+$profileIniText = $null
+if (Test-Path -LiteralPath $destIni) {
+    $profileIniText = [System.IO.File]::ReadAllText($destIni)
+} elseif ($DryRun -and (Test-Path -LiteralPath $templateIni)) {
+    $profileIniText = [System.IO.File]::ReadAllText($templateIni)
+}
+
+if ($null -ne $profileIniText) {
+    $seedText = $profileIniText
+
+    $powershellProgram = "powershell.exe"
+    if ($shellWasChosen -and $selectedShell -eq "pwsh" -and $pwshPath) {
+        $powershellProgram = $pwshPath
+    }
+
+    $allowPsProgramUpdate = $false
+    if ($shellWasChosen -and $selectedShell -eq "pwsh" -and $powershellProgram -ne "powershell.exe") {
+        $existingPsProgram = Get-QuakeIniKeyValue -Content $seedText -Section "Shell:powershell" -Key "Program"
+        if ($null -eq $existingPsProgram -or [string]::IsNullOrWhiteSpace($existingPsProgram) -or
+            $existingPsProgram.Trim() -ieq "powershell.exe" -or $existingPsProgram.Trim() -ieq "pwsh.exe") {
+            $allowPsProgramUpdate = $true
+        }
+    }
+
+    $profilesToSeed = New-Object System.Collections.Generic.List[object]
+    $profilesToSeed.Add([pscustomobject]@{
+        Section = "Shell:powershell"
+        Values = [ordered]@{ Label = "PowerShell"; Program = $powershellProgram }
+        ForceProgramUpdate = $allowPsProgramUpdate
+    })
+    $profilesToSeed.Add([pscustomobject]@{
+        Section = "Shell:cmd"
+        Values = [ordered]@{ Label = "Command Prompt"; Program = "cmd.exe" }
+        ForceProgramUpdate = $false
+    })
+    if ($gitBashPath) {
+        $profilesToSeed.Add([pscustomobject]@{
+            Section = "Shell:gitbash"
+            Values = [ordered]@{ Label = "Git Bash"; Program = $gitBashPath; Args = "--login -i" }
+            ForceProgramUpdate = $false
+        })
+    }
+    if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+        $profilesToSeed.Add([pscustomobject]@{
+            Section = "Shell:wsl"
+            Values = [ordered]@{ Label = "WSL"; Program = "wsl.exe"; Args = "~"; LinuxStartDir = "~" }
+            ForceProgramUpdate = $false
+        })
+    }
+
+    foreach ($profileSpec in $profilesToSeed) {
+        $existingKeys = Get-QuakeIniSectionKeys -Content $seedText -Section $profileSpec.Section
+        $valuesToApply = [ordered]@{}
+        foreach ($key in $profileSpec.Values.Keys) {
+            $allowForce = ($profileSpec.Section -eq "Shell:powershell" -and $key -eq "Program" -and $profileSpec.ForceProgramUpdate)
+            if ($allowForce -or -not $existingKeys.Contains($key.ToLowerInvariant())) {
+                $valuesToApply[$key] = $profileSpec.Values[$key]
+            }
+        }
+        if ($valuesToApply.Count -gt 0) {
+            $seedText = Update-QuakeIniSection -Content $seedText -Section $profileSpec.Section -Values $valuesToApply
+        }
+    }
+
+    $defaultShellDesired = ""
+    if ($shellWasChosen -and $selectedShell -ne "keep") {
+        $defaultShellDesired = if ($selectedShell -eq "pwsh") { "powershell" } else { $selectedShell }
+    } else {
+        $existingDefaultShell = Get-QuakeIniKeyValue -Content $seedText -Section "General" -Key "DefaultShell"
+        if ($null -eq $existingDefaultShell -or [string]::IsNullOrWhiteSpace($existingDefaultShell)) {
+            $migrated = ""
+            if (Test-Path -LiteralPath $destToml) {
+                try {
+                    $tomlText = [System.IO.File]::ReadAllText($destToml)
+                    $shellBlockMatch = [regex]::Match($tomlText, '(?ms)^\[terminal\.shell\].*?(?=^\[|\Z)')
+                    if ($shellBlockMatch.Success) {
+                        $programMatch = [regex]::Match($shellBlockMatch.Value, '(?m)^\s*program\s*=\s*(?:"([^"]*)"|''([^'']*)'')')
+                        if ($programMatch.Success) {
+                            $tomlProgram = if ($programMatch.Groups[1].Success) { $programMatch.Groups[1].Value } else { $programMatch.Groups[2].Value }
+                            $tomlProgram = $tomlProgram.Replace('\\', '\')
+                            $tomlProgramLower = $tomlProgram.ToLowerInvariant()
+                            if ($tomlProgramLower -match 'wsl') { $migrated = 'wsl' }
+                            elseif ($tomlProgramLower -match 'powershell|pwsh') { $migrated = 'powershell' }
+                            elseif ($tomlProgramLower -match 'bash') { $migrated = 'gitbash' }
+                            elseif ($tomlProgramLower -match '(^|[\\/])cmd(\.exe)?$') { $migrated = 'cmd' }
+                        }
+                    }
+                } catch { }
+            }
+            if (-not $migrated -and $installState -and $installState.PSObject.Properties['shell']) {
+                $stateShell = ([string]$installState.shell).Trim().ToLowerInvariant()
+                if ($stateShell -eq "pwsh" -or $stateShell -eq "powershell") { $migrated = "powershell" }
+                elseif ($stateShell -eq "wsl" -or $stateShell -eq "gitbash" -or $stateShell -eq "cmd") { $migrated = $stateShell }
+            }
+            if (-not $migrated) { $migrated = "powershell" }
+            $defaultShellDesired = $migrated
+        }
+    }
+    if ($defaultShellDesired) {
+        $seedText = Update-QuakeIniSection -Content $seedText -Section "General" -Values ([ordered]@{ DefaultShell = $defaultShellDesired })
+    }
+
+    if ($seedText -ne $profileIniText) {
+        if (Test-ShouldApply "Seed shell profiles and DefaultShell in $destIni") {
+            Backup-QuakeConfigOnce -Path $destIni -ExistedBefore $destIniExisted | Out-Null
+            Write-QuakeTextFile -Path $destIni -Content $seedText
+            Write-Host "  [Config] Seeded shell profiles and DefaultShell in config.ini" -ForegroundColor Green
+        }
+    } else {
+        Write-Host "  [Config] config.ini shell profiles are up to date" -ForegroundColor DarkGray
+    }
+}
+
 if ($destIniExisted -and -not $ResetConfig -and -not $UseSymlinks -and (Test-Path $templateIni)) {
     if ($DryRun -and -not (Test-Path $destIni)) {
         Write-Host "  [DryRun] Merge missing keys from config.ini template into $destIni" -ForegroundColor DarkCyan

@@ -819,6 +819,115 @@ function Merge-QuakeIniContent {
     }
 }
 
+# Updates or inserts keys inside one INI section while preserving comments,
+# unrelated sections, ordering and the destination's CRLF/LF line endings.
+# Existing keys are updated in place (case-insensitive section/key); missing
+# keys are appended at the section end; an absent section is appended at EOF.
+# Returns the input text unchanged when no value needs to change.
+function Update-QuakeIniSection {
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()][string]$Content = "",
+        [Parameter(Mandatory = $true)][string]$Section,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Values
+    )
+
+    if ($null -eq $Content) { $Content = "" }
+    $sectionName = $Section.Trim()
+    if ([string]::IsNullOrWhiteSpace($sectionName)) { return $Content }
+    if ($null -eq $Values -or $Values.Count -eq 0) { return $Content }
+
+    $eol = "`n"
+    if ($Content -match "`r`n") { $eol = "`r`n" }
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    if ($Content.Length -gt 0) {
+        foreach ($rawLine in @($Content -split "`r?`n")) {
+            $lines.Add($rawLine)
+        }
+    }
+
+    $sectionLower = $sectionName.ToLowerInvariant()
+    $sectionStart = -1
+    $sectionEnd = -1
+    $current = ""
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $line = $lines[$i]
+        if ($line -match '^\s*\[([^\]]+)\]') {
+            $name = $matches[1].Trim().ToLowerInvariant()
+            if ($current -eq $sectionLower -and $sectionEnd -lt 0) {
+                $sectionEnd = $i
+            }
+            if ($name -eq $sectionLower -and $sectionStart -lt 0) {
+                $sectionStart = $i
+            }
+            $current = $name
+        }
+    }
+    if ($sectionStart -ge 0 -and $sectionEnd -lt 0) {
+        $sectionEnd = $lines.Count
+    }
+
+    $changed = $false
+
+    if ($sectionStart -lt 0) {
+        if ($lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1])) {
+            $lines.Add("")
+        }
+        $lines.Add("[" + $sectionName + "]")
+        foreach ($key in $Values.Keys) {
+            $keyName = ([string]$key).Trim()
+            if ($keyName -eq "") { continue }
+            $lines.Add($keyName + "=" + [string]$Values[$key])
+        }
+        $changed = $true
+    } else {
+        $missing = New-Object System.Collections.Generic.List[string]
+        foreach ($key in $Values.Keys) {
+            $keyName = ([string]$key).Trim()
+            if ($keyName -eq "") { continue }
+            $keyLower = $keyName.ToLowerInvariant()
+            $newValue = [string]$Values[$key]
+            $foundIndex = -1
+            for ($i = $sectionStart + 1; $i -lt $sectionEnd; $i++) {
+                if ($lines[$i] -match '^\s*([^=;#\s\[][^=]*?)\s*=') {
+                    if ($matches[1].Trim().ToLowerInvariant() -eq $keyLower) {
+                        $foundIndex = $i
+                        break
+                    }
+                }
+            }
+            if ($foundIndex -ge 0) {
+                $line = $lines[$foundIndex]
+                if ($line -match '^(\s*[^=;#\s\[][^=]*?\s*=\s*)(.*)$') {
+                    if ($matches[2].Trim() -ne $newValue) {
+                        $lines[$foundIndex] = $matches[1] + $newValue
+                        $changed = $true
+                    }
+                }
+            } else {
+                $missing.Add($keyName + "=" + $newValue)
+            }
+        }
+
+        if ($missing.Count -gt 0) {
+            $insertAt = $sectionEnd
+            while ($insertAt -gt $sectionStart + 1 -and [string]::IsNullOrWhiteSpace($lines[$insertAt - 1])) {
+                $insertAt--
+            }
+            $offset = 0
+            foreach ($missingLine in $missing) {
+                $lines.Insert($insertAt + $offset, $missingLine)
+                $offset++
+            }
+            $changed = $true
+        }
+    }
+
+    if (-not $changed) { return $Content }
+    return ($lines -join $eol)
+}
+
 # -----------------------------------------------------------------------------
 # Version helpers
 # -----------------------------------------------------------------------------

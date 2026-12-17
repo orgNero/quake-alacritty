@@ -9,7 +9,9 @@ blur = true
 # Optional: Internal window padding so text doesn't touch the edge
 padding = { x = 12, y = 12 }
 
-# Optional: Make PowerShell your default shell instead of CMD
+# Optional: Make PowerShell your default shell instead of CMD.
+# Fallback only: when config.ini defines [General] DefaultShell with a matching
+# [Shell:<id>] profile, that config.ini profile wins for new panes.
 [terminal.shell]
 program = "powershell.exe"
 
