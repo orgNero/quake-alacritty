@@ -1,10 +1,14 @@
+# quake-defaults-schema: 1
+[general]
+import = ["quake-defaults.toml"]
+
+# User overrides belong here in alacritty.toml; the imported quake-defaults.toml
+# is managed by install.ps1 and overwritten on every install/upgrade.
+
 [window]
 # 0.0 is completely transparent, 1.0 is completely solid
 opacity = 0.70
 decorations = "None"
-
-# Adds a blur effect behind the window (Windows 11 / modern Windows 10)
-blur = true
 
 # Optional: Internal window padding so text doesn't touch the edge
 padding = { x = 12, y = 12 }
@@ -19,11 +23,3 @@ size = 11.0
 [font.normal]
 family = "JetBrainsMono Nerd Font"
 style = "Regular"
-
-# Clipboard shortcuts (Windows Terminal / common terminal convention)
-# Alacritty has no Ctrl+Insert binding by default, so copy would silently do nothing.
-[keyboard]
-bindings = [
-  { key = "Insert", mods = "Control", action = "Copy" },
-  { key = "Insert", mods = "Shift", action = "Paste" },
-]

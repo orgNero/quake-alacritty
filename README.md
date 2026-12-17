@@ -150,13 +150,14 @@ The setup wizard guides you through:
 
 Re-running `install.ps1` is a safe upgrade, not a reinstall. The script reads `%APPDATA%\alacritty\.install-state.json` (falling back to the deployed script for older installs) and reports `Existing install found (vX) -> upgrading to vY`.
 
-- **Configuration is preserved by default.** `config.ini` is merged by appending only missing sections/keys; existing lines, ordering, comments and custom values are never rewritten. `alacritty.toml` is only patched when you explicitly choose a shell. Every modification is preceded by a timestamped `.bak` backup.
+- **Configuration is preserved by default.** `config.ini` is merged by appending only missing sections/keys; existing lines, ordering, comments and custom values are never rewritten. `alacritty.toml` is only patched when you explicitly choose a shell, and its managed `quake-defaults.toml` import is migrated once (marker `# quake-defaults-schema: 1`, timestamped `.bak` backup first) without touching your other settings. `quake-defaults.toml` itself is project-owned and overwritten on every install/upgrade; your own values and `[keyboard] bindings` in `alacritty.toml` win over the imported defaults. Every modification is preceded by a timestamped `.bak` backup.
+- **Alacritty 0.13 and 0.14+ import syntax are supported.** Alacritty 0.14+ receives a `[general]` `import = ["quake-defaults.toml"]`; Alacritty 0.13 receives the equivalent top-level absolute `import`. If the existing `alacritty.toml` is unsafe to migrate (an existing `import` key, duplicate `[general]`, or a marker without its import) or the installed Alacritty is older than 0.13, the installer fails closed before deploying files, leaves `alacritty.toml` untouched, prints the exact snippet to add manually, and exits with status `1`.
 - **Running instances are stopped gracefully.** `install.ps1` and `uninstall.ps1` detect AutoHotkey processes through `Win32_Process.CommandLine`, validate the script path, send `WM_CLOSE` so `OnExit` can destroy seam overlays, and only force-kill after a grace period.
 - **Windows "Installed Apps" is updated.** A per-user `HKCU` uninstall entry (version, install location, size, uninstall command) is refreshed on every upgrade and removed by the uninstaller.
 
 | Flag | What it does |
 | --- | --- |
-| `-ResetConfig` | Deliberately restore factory `config.ini` / `alacritty.toml` (timestamped backups first) |
+| `-ResetConfig` | Deliberately restore factory `config.ini` / `alacritty.toml` with the version-appropriate managed import (timestamped backups first) |
 | `-Shell keep` | Keep the existing `[terminal.shell]` block in headless/CI runs |
 | `-KeyboardLayout nordic\|us` | Rebind `ToggleVisor`; omit it to keep your current binding |
 | `-UpgradeDependencies` | Print installed vs. winget-available versions, then run `winget upgrade` |
@@ -184,7 +185,7 @@ quake-update --check    # Git Bash: report only, change nothing
 ```
 
 - **Git clone installs** are fast-forwarded with `git pull --ff-only` and then re-deployed by the freshly pulled `install.ps1`. A dirty working tree, a detached HEAD, or a branch without an upstream stops the update with a plain message. Nothing is ever stashed, reset, or discarded automatically. A branch that lost its upstream is re-attached to `origin/<branch>` automatically when that remote-tracking branch exists.
-- **"Already on the latest version" means the deployment is current, not just the clone.** If the pull brings no new commits but the clone's `src\VERSION` is newer than the deployed copy — or the deployed copy was installed from a different commit, which is the normal case between releases — `quake-update` re-runs the installer instead of stopping. Re-deploying never touches your `alacritty.toml` or `config.ini`.
+- **"Already on the latest version" means the deployment is current, not just the clone.** If the pull brings no new commits but the clone's `src\VERSION` is newer than the deployed copy — or the deployed copy was installed from a different commit, which is the normal case between releases — `quake-update` re-runs the installer instead of stopping. Re-deploying preserves your `alacritty.toml` and `config.ini` settings; the only change it may make to `alacritty.toml` is the one-time managed import migration (with a timestamped backup).
 - **ZIP installs update themselves.** `quake-update` reads the newest published release, downloads `quake-alacritty-vX.Y.Z.zip` over HTTPS, compares its SHA-256 with the digest in the release notes (a release that publishes no digest, or a malformed one, is refused), extracts it to a temporary folder and runs the extracted `src\install.ps1` (configuration preserved). The temporary folder is removed afterwards, and nothing outside `%APPDATA%\alacritty` is touched.
 - **Any failure falls back to the download link.** No connection, a missing asset, a missing or malformed digest, a digest mismatch, an archive whose `VERSION` disagrees with the release, or an installer that exits non-zero leaves your current install untouched and prints the manual download link instead of half-applying an update.
 - **Watch for the notice:** the once-a-day line (`⬆ Update available: vX (you have vY). Type 'quake-update'.`) is rendered from the cached result of the background check, so it never slows down or blocks a new terminal. It appears at most once per calendar day; `QUAKE_SHOW_HELP=none` hides it along with the startup tip. Run `quake-update` to apply it.
@@ -194,7 +195,7 @@ quake-update --check    # Git Bash: report only, change nothing
 Manual fallback: for a clone, `git pull` followed by `.\src\install.ps1`; for a ZIP, download the newer release and run its `Install.cmd`.
 
 ### Option C: Manual Setup
-1. Copy the runtime files from `src\` (`alacritty.toml`, `quake_alacritty.ahk`, `config.ini`, `welcome.ps1`, `quake_common.ps1`, `update.ps1`, `update-check.ps1`, `uninstall.ps1`, `VERSION`, and `CONFIG_SCHEMA`) to your configuration folder:
+1. Copy the runtime files from `src\` (`alacritty.toml`, `quake-defaults.toml`, `quake_alacritty.ahk`, `config.ini`, `welcome.ps1`, `quake_common.ps1`, `update.ps1`, `update-check.ps1`, `uninstall.ps1`, `VERSION`, and `CONFIG_SCHEMA`) to your configuration folder:
    ```
    C:\Users\<YourUsername>\AppData\Roaming\alacritty\
    ```
@@ -207,7 +208,10 @@ Manual fallback: for a clone, `git pull` followed by `.\src\install.ps1`; for a 
 
 Quake Alacritty uses a clean separation of concerns:
 - **`config.ini`**: Governs wrapper behavior, window dimensions, seam borders, and all hotkey bindings.
-- **`alacritty.toml`**: Governs terminal styling, font definitions, opacity, and Windows 11 acrylic blur.
+- **`alacritty.toml`**: User-owned terminal configuration — styling, font definitions, opacity, window padding, shell and your overrides. It imports the managed defaults, so your own settings and `[keyboard] bindings` take precedence.
+- **`quake-defaults.toml`**: Project-owned managed defaults (clipboard bindings: `Ctrl+Insert` Copy, `Shift+Insert` Paste). It is overwritten on every install/upgrade — put overrides in `alacritty.toml` instead.
+
+> **Alacritty 0.13 / 0.14+ import syntax:** the installer writes `[general]` `import = ["quake-defaults.toml"]` for Alacritty 0.14+ and a top-level absolute `import` for Alacritty 0.13. Alacritty versions older than 0.13 have no config import support; installation fails closed and prints the clipboard-binding snippet to add manually.
 
 ### Configuration File (`config.ini`)
 Located at `%APPDATA%\alacritty\config.ini` (or `src\config.ini` in the repository):
@@ -296,7 +300,6 @@ Edit [`alacritty.toml`](src/alacritty.toml):
 ```toml
 [window]
 opacity = 0.70    # 0.0 is completely transparent, 1.0 is solid
-blur = true       # Windows 11 Acrylic blur effect
 decorations = "None"
 ```
 
@@ -354,7 +357,7 @@ The uninstaller:
 - Removes the Windows Startup shortcut.
 - Removes the per-user "Installed Apps" registry entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QuakeAlacritty`).
 - Cleans up the `quake-help`, `quake-env` and `quake-update` commands from your PowerShell `$PROFILE` and Git Bash `~/.bashrc`.
-- Removes deployed application files and installer artifacts (`.install-state.json`, `.update-check.json`, `.update-notice`, `.first-run-consumed`, `quake.log`, `quake.log.1`, `VERSION`, `CONFIG_SCHEMA`, `quake_common.ps1`, `update.ps1`, `update-check.ps1`) while giving you the option to keep or delete your custom configuration files (`config.ini` and `alacritty.toml`). Choosing to delete the configuration also removes the timestamped `.bak` backups and the now-empty install folder.
+- Removes deployed application files and installer artifacts (`.install-state.json`, `.update-check.json`, `.update-notice`, `.first-run-consumed`, `quake.log`, `quake.log.1`, `VERSION`, `CONFIG_SCHEMA`, `quake_common.ps1`, `update.ps1`, `update-check.ps1`, and the managed `quake-defaults.toml`), while giving you the option to keep or delete your custom configuration files (`config.ini` and `alacritty.toml`). When `alacritty.toml` is preserved, the uninstaller strips only the managed marker/import after a timestamped backup so no dangling import to the removed managed file remains, leaving your styling, shell and bindings untouched. Choosing to delete the configuration also removes the timestamped `.bak` backups and the now-empty install folder.
 
 > **Hidden panes keep running.** The visor hides terminal windows instead of closing them, so a pane you have not opened in days can still hold a shell. Uninstalling removes the manager and its files, but those shells persist until you close or reboot. Run `Get-Process alacritty` afterwards to confirm nothing is left over.
 
@@ -362,7 +365,7 @@ The uninstaller:
 
 ### Development & Tests
 
-The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition and direction vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
+The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition and direction vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction cases). The geometry module is shipped as `quake_layout.ahk`, the managed defaults ship as `quake-defaults.toml`, and the release ZIP now has 16 files (3 root + 13 source). Test files and development scripts are repository-only and are not part of the release ZIP artifact.
 
 Official release ZIP archives carry build provenance attestations; see [SECURITY.md#build-provenance](SECURITY.md#build-provenance) for verification using `gh attestation verify`.
 

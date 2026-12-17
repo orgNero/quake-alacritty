@@ -7,6 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+## Features
+### Minor
+- **Managed Alacritty defaults (`quake-defaults.toml`):** ships project-owned clipboard bindings (`Ctrl+Insert` Copy, `Shift+Insert` Paste) that are overwritten on every install/upgrade and imported before user settings, so user values and a user `[keyboard] bindings` override still win. Existing user `alacritty.toml` files are migrated once (marker `# quake-defaults-schema: 1`, timestamped `.bak` backup) with Alacritty 0.14+ `[general]` import syntax, Alacritty 0.13 top-level absolute import syntax, or a fail-closed manual snippet below 0.13. Removed the no-op `blur = true` line from the shipped user template without touching existing user blur settings.
+
+## Configuration & Tooling
+- `src/quake_common.ps1` / `src/install.ps1`: added version-aware managed import block generation, line-based TOML migration/removal helpers (preserving BOM/CRLF and unrelated user content), fail-closed preflight validation before deployment, and uninstaller cleanup that strips only the managed marker/import from a preserved `alacritty.toml`.
+- `.github/workflows/release.yml`: release ZIP now ships 16 files (3 root + 13 source), including `quake-defaults.toml`; `tests/run-workflow-checks.ps1` asserts the new source file.
+- `tests/QuakeCommon.Tests.ps1` / `tests/ManagedDefaults.Tests.ps1`: cover import block generation and path escaping, legacy migration/prepend, idempotent reruns, 0.13 ↔ 0.14 syntax replacement, unsafe/unsupported fail-closed cases, uninstaller marker/import removal, template invariants, and packaging file lists.
+- `README.md` / `tests/README.md`: document managed defaults, Alacritty 0.13/0.14 import syntax, `< 0.13` fail-closed behavior, and the 16-file release layout.
+
+---
+
 ## [0.15.1] - 2026-12-16
 
 ## Fixes

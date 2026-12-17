@@ -1,0 +1,9 @@
+# Quake Alacritty managed defaults.
+# This file is overwritten by install.ps1 on every install and upgrade.
+# Put your own overrides in alacritty.toml; they take precedence over this import.
+
+[keyboard]
+bindings = [
+  { key = "Insert", mods = "Control", action = "Copy" },
+  { key = "Insert", mods = "Shift", action = "Paste" },
+]

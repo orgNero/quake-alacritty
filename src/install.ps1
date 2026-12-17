@@ -238,13 +238,21 @@ function Test-QuakeNerdFontInstalled {
 }
 
 function Get-QuakeAlacrittyVersion {
-    $executable = Get-QuakeAlacrittyExecutable
-    if (-not $executable) { return $null }
+    param(
+        [string]$Executable
+    )
+
+    $exePath = if (-not [string]::IsNullOrWhiteSpace($Executable)) {
+        $Executable
+    } else {
+        Get-QuakeAlacrittyExecutable
+    }
+    if (-not $exePath) { return $null }
     try {
         # Alacritty is a GUI-subsystem executable: PowerShell's native call
         # operator does not capture its stdout, so read the redirected pipe.
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-        $startInfo.FileName = $executable
+        $startInfo.FileName = $exePath
         $startInfo.Arguments = "--version"
         $startInfo.RedirectStandardOutput = $true
         $startInfo.UseShellExecute = $false
@@ -598,11 +606,12 @@ $alacrittyPath = Get-QuakeAlacrittyExecutable -ConfiguredPath $configuredAlacrit
 $hasAlacritty = [bool]$alacrittyPath
 $ahkExe = Get-QuakeAhkExecutable
 $hasAhk = [bool]$ahkExe
+$alacrittyVersion = Get-QuakeAlacrittyVersion -Executable $alacrittyPath
 
 if ($UpgradeDependencies) {
     Write-Host "`n⬆️  Dependency versions:" -ForegroundColor Yellow
 
-    $installedAlacritty = Get-QuakeAlacrittyVersion
+    $installedAlacritty = $alacrittyVersion
     $installedAhk = Get-QuakeAhkVersion
     $installedFont = if ($hasFont) { "installed" } else { "not found" }
     $availableUpgrades = Get-QuakeWingetUpgradeMap
@@ -813,6 +822,53 @@ if ($isInteractive -and -not $PSBoundParameters.ContainsKey('CreateStartupShortc
 }
 
 # -----------------------------------------------------------------------------
+# Managed Alacritty defaults (IDEA-009): version-aware import migration
+# -----------------------------------------------------------------------------
+# Single place for the version-resolved import block and fail-closed validation,
+# kept together so a future OS capability check (IDEA-004) can insert here
+# without refactoring the deploy flow.
+$destTomlManaged = Join-Path $TargetDir "alacritty.toml"
+$managedImportBlock = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion $alacrittyVersion -TargetDir $TargetDir
+$managedImportPlan = $null
+$managedFreshToml = $null
+
+if ($UseSymlinks) {
+    Write-Host "  [Config] Symlink deployment: skipping quake-defaults.toml migration" -ForegroundColor DarkGray
+} else {
+    if ($managedImportBlock.Status -eq 'unsupported') {
+        $versionLabel = if ($alacrittyVersion) { $alacrittyVersion } else { 'unknown' }
+        Write-Host "  [Config] Alacritty $versionLabel is older than 0.13.0; config imports are unavailable." -ForegroundColor Red
+        Write-Host $managedImportBlock.Snippet -ForegroundColor Yellow
+        Write-Host "  [Config] Installation aborted before deploying files; $destTomlManaged was left untouched." -ForegroundColor Red
+        exit 1
+    }
+
+    $managedTemplateSource = Join-Path $SourceDir "alacritty.toml"
+    if (Test-Path -LiteralPath $managedTemplateSource) {
+        $managedTemplateText = [System.IO.File]::ReadAllText($managedTemplateSource)
+        $templateMerge = Merge-QuakeAlacrittyManagedImport -Content $managedTemplateText -AlacrittyVersion $alacrittyVersion -TargetDir $TargetDir
+        if ($templateMerge.Status -eq 'applied' -or $templateMerge.Status -eq 'unchanged') {
+            $managedFreshToml = $templateMerge.Content
+        } else {
+            Write-Host "  [Config] $($templateMerge.Reason)" -ForegroundColor Red
+            Write-Host $templateMerge.Snippet -ForegroundColor Yellow
+            exit 1
+        }
+    }
+
+    if ((Test-Path -LiteralPath $destTomlManaged) -and -not $ResetConfig) {
+        $existingTomlText = [System.IO.File]::ReadAllText($destTomlManaged)
+        $managedImportPlan = Merge-QuakeAlacrittyManagedImport -Content $existingTomlText -AlacrittyVersion $alacrittyVersion -TargetDir $TargetDir
+        if ($managedImportPlan.Status -eq 'unsafe' -or $managedImportPlan.Status -eq 'unsupported') {
+            Write-Host "  [Config] $($managedImportPlan.Reason)" -ForegroundColor Red
+            Write-Host $managedImportPlan.Snippet -ForegroundColor Yellow
+            Write-Host "  [Config] Installation aborted before deploying files; $destTomlManaged was left untouched." -ForegroundColor Red
+            exit 1
+        }
+    }
+}
+
+# -----------------------------------------------------------------------------
 # Step 5: Deploy Application Files & Version Metadata
 # -----------------------------------------------------------------------------
 Write-Host "`n📁 Deploying files to: $TargetDir" -ForegroundColor Yellow
@@ -828,7 +884,7 @@ $destIni  = Join-Path $TargetDir "config.ini"
 $destTomlExisted = Test-Path $destToml
 $destIniExisted  = Test-Path $destIni
 
-$appFiles = @("quake_alacritty.ahk", "quake_layout.ahk", "welcome.ps1", "uninstall.ps1", "quake_common.ps1", "update.ps1", "update-check.ps1", "VERSION", "CONFIG_SCHEMA")
+$appFiles = @("quake_alacritty.ahk", "quake_layout.ahk", "welcome.ps1", "uninstall.ps1", "quake_common.ps1", "update.ps1", "update-check.ps1", "quake-defaults.toml", "VERSION", "CONFIG_SCHEMA")
 foreach ($file in $appFiles) {
     $source = Join-Path $SourceDir $file
     $destination = Join-Path $TargetDir $file
@@ -879,6 +935,47 @@ foreach ($file in @("alacritty.toml", "config.ini")) {
             if (Test-Path $destination) { Remove-Item $destination -Force }
             New-Item -ItemType SymbolicLink -Path $destination -Target $source -Force | Out-Null
             Write-Host "  [Link] $file -> $destination" -ForegroundColor Green
+        }
+        continue
+    }
+
+    if ($file -eq "alacritty.toml") {
+        $templateText = [System.IO.File]::ReadAllText($source)
+        $freshContent = if ($null -ne $managedFreshToml) { $managedFreshToml } else { $templateText }
+
+        if (-not (Test-Path $destination)) {
+            if (Test-ShouldApply "Copy $file -> $destination") {
+                if ($freshContent -cne $templateText) {
+                    Write-QuakeTextFile -Path $destination -Content $freshContent
+                } else {
+                    Copy-Item -Path $source -Destination $destination -Force
+                }
+                Write-Host "  [Copy] $file -> $destination" -ForegroundColor Green
+            }
+        } elseif ($ResetConfig) {
+            if (Test-ShouldApply "Reset $file to factory defaults (backup first)") {
+                Backup-QuakeConfigOnce -Path $destination -ExistedBefore $true | Out-Null
+                if ($freshContent -cne $templateText) {
+                    Write-QuakeTextFile -Path $destination -Content $freshContent
+                } else {
+                    Copy-Item -Path $source -Destination $destination -Force
+                }
+                Write-Host "  [Reset] $file restored to factory defaults" -ForegroundColor Yellow
+            }
+        } elseif ($null -ne $managedImportPlan -and $managedImportPlan.Status -eq 'unchanged') {
+            Write-Host "  [Config] alacritty.toml already imports quake-defaults.toml" -ForegroundColor DarkGray
+        } elseif ($null -ne $managedImportPlan -and $managedImportPlan.Status -eq 'applied') {
+            if (Test-ShouldApply "Inject managed quake-defaults.toml import into $destination") {
+                Backup-QuakeConfigOnce -Path $destination -ExistedBefore $true | Out-Null
+                Write-QuakeTextFile -Path $destination -Content $managedImportPlan.Content
+                Write-Host "  [Config] alacritty.toml now imports managed quake-defaults.toml" -ForegroundColor Green
+            }
+        } elseif ($null -ne $managedImportPlan) {
+            Write-Host "  [Config] $($managedImportPlan.Reason)" -ForegroundColor Red
+            Write-Host $managedImportPlan.Snippet -ForegroundColor Yellow
+            exit 1
+        } else {
+            Write-Host "  [Preserve] $file (use -ResetConfig to restore factory defaults)" -ForegroundColor Cyan
         }
         continue
     }
