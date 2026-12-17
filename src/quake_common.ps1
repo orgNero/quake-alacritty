@@ -1526,6 +1526,17 @@ function Get-QuakeArchiveDigestFromNotes {
     }
 }
 
+# Release-notes URL for a concrete version, or the latest release page when
+# the version is unknown. Used by the post-update message in update.ps1.
+function Get-QuakeReleaseNotesUrl {
+    param([string]$Version)
+
+    if ($Version -match '^\d+\.\d+\.\d+$') {
+        return "https://github.com/orgNero/quake-alacritty/releases/tag/v$Version"
+    }
+    return "https://github.com/orgNero/quake-alacritty/releases/latest"
+}
+
 # Advisory-only update check shared by install.ps1 (-CheckForUpdates),
 # update-check.ps1 (background cache writer) and update.ps1 (-Check).
 # Reads the newest *published* GitHub release, so a tag without a release is

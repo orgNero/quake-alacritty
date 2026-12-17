@@ -64,3 +64,26 @@ Describe 'Get-QuakeArchiveDigestFromNotes' {
         $content | Should -Not -Match '(?i)AllowNoDigest|SkipDigest|NoDigest'
     }
 }
+
+Describe 'Post-update changelog links' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '..\src\quake_common.ps1')
+        $script:updatePath = Join-Path $PSScriptRoot '..\src\update.ps1'
+        $script:updateText = Get-Content -Path $script:updatePath -Raw
+    }
+
+    It 'builds the release-notes URL for a concrete version' {
+        Get-QuakeReleaseNotesUrl -Version '0.16.0' | Should -Be 'https://github.com/orgNero/quake-alacritty/releases/tag/v0.16.0'
+    }
+
+    It 'falls back to the latest release page when the version is unknown' {
+        Get-QuakeReleaseNotesUrl -Version 'the latest version' | Should -Be 'https://github.com/orgNero/quake-alacritty/releases/latest'
+        Get-QuakeReleaseNotesUrl -Version '' | Should -Be 'https://github.com/orgNero/quake-alacritty/releases/latest'
+    }
+
+    It 'prints the changelog and release notes after both update paths succeed' {
+        $script:updateText | Should -Match 'https://github\.com/orgNero/quake-alacritty/blob/main/CHANGELOG\.md'
+        $script:updateText | Should -Match 'function Write-QuakePostUpdateMessage'
+        ([regex]::Matches($script:updateText, 'Write-QuakePostUpdateMessage -Version \$newVersion')).Count | Should -Be 2
+    }
+}

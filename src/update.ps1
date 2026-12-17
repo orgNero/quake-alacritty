@@ -39,6 +39,7 @@ if (-not (Test-Path $commonPath)) {
 . $commonPath
 
 $releasesUrl = "https://github.com/orgNero/quake-alacritty/releases/latest"
+$changelogUrl = "https://github.com/orgNero/quake-alacritty/blob/main/CHANGELOG.md"
 $targetDir = Get-QuakeTargetDir
 $installState = Read-QuakeInstallState -TargetDir $targetDir
 
@@ -50,6 +51,15 @@ if ($null -eq $installState) {
 $installedVersion = Get-QuakeVersionFromDir -Directory $targetDir
 if (-not $installedVersion -and $installState.version) {
     $installedVersion = [string]$installState.version
+}
+
+function Write-QuakePostUpdateMessage {
+    param([string]$Version)
+
+    $label = if ($Version -match '^\d+\.\d+\.\d+$') { "v$Version" } else { "the latest version" }
+    Write-Host ("Updated to {0}. Toggle the visor once to retile." -f $label)
+    Write-Host ("See changelog: " + $changelogUrl)
+    Write-Host ("Release notes: " + (Get-QuakeReleaseNotesUrl -Version $Version))
 }
 
 function Get-QuakeShortReason {
@@ -251,7 +261,7 @@ function Invoke-QuakeZipUpdate {
         }
         if (-not $newVersion) { $newVersion = $availableVersion }
 
-        Write-Host ("Updated to v{0}. Toggle the visor once to retile." -f $newVersion)
+        Write-QuakePostUpdateMessage -Version $newVersion
         return 0
     } catch {
         Write-Host ("Could not apply the update: " + (Get-QuakeShortReason -Text $_.Exception.Message))
@@ -449,7 +459,7 @@ function Invoke-QuakeRepoUpdate {
     }
     if (-not $newVersion) { $newVersion = "the latest version" }
 
-    Write-Host ("Updated to v{0}. Toggle the visor once to retile." -f $newVersion)
+    Write-QuakePostUpdateMessage -Version $newVersion
     return 0
 }
 
