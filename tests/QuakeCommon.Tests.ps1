@@ -329,33 +329,33 @@ Key1 = 1
 
     Context 'Managed Alacritty defaults import block' {
         It 'emits the [general] import block for Alacritty 0.14+ and unknown versions' {
-            $modern = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.14.0' -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $modern = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.14.0' -TargetDir 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $modern.Status | Should -Be 'import'
             $modern.Form | Should -Be 'general'
             $modern.Block | Should -Match '(?m)^# quake-defaults-schema: 1$'
             $modern.Block | Should -Match '(?m)^\[general\]$'
             $modern.Block | Should -Match '(?m)^import = \["quake-defaults\.toml"\]$'
 
-            $unknown = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion $null -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $unknown = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion $null -TargetDir 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $unknown.Status | Should -Be 'import'
             $unknown.Form | Should -Be 'general'
             $unknown.Block | Should -Be $modern.Block
 
-            $unparseable = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion 'dev-build' -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $unparseable = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion 'dev-build' -TargetDir 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $unparseable.Form | Should -Be 'general'
         }
 
         It 'emits a top-level absolute escaped import path for Alacritty 0.13.x' {
-            $dir = 'C:\Users\tester\AppData\Roaming\alacritty'
+            $dir = 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $legacy = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.13.3' -TargetDir $dir
             $legacy.Status | Should -Be 'import'
             $legacy.Form | Should -Be 'top-level'
-            $legacy.Block.Contains('import = ["C:\\Users\\tester\\AppData\\Roaming\\alacritty\\quake-defaults.toml"]') | Should -BeTrue
+            $legacy.Block.Contains('import = ["C:\\Example\\Profiles\\user\\AppData\\Roaming\\alacritty\\quake-defaults.toml"]') | Should -BeTrue
             $legacy.Block | Should -Not -Match '\[general\]'
         }
 
         It 'returns unsupported with the clipboard-binding snippet below 0.13' {
-            $old = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.12.9' -TargetDir 'C:\Users\tester\AppData\Roaming\alacritty'
+            $old = Get-QuakeManagedDefaultsImportBlock -AlacrittyVersion '0.12.9' -TargetDir 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $old.Status | Should -Be 'unsupported'
             $old.Form | Should -Be 'none'
             $old.Block | Should -Be ''
@@ -367,7 +367,7 @@ Key1 = 1
 
     Context 'Merge-QuakeAlacrittyManagedImport' {
         BeforeAll {
-            $script:managedDir = 'C:\Users\tester\AppData\Roaming\alacritty'
+            $script:managedDir = 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $script:legacyToml = @'
 # My legacy config
 [window]
@@ -408,7 +408,7 @@ bindings = [
             $r14 = Merge-QuakeAlacrittyManagedImport -Content $r13.Content -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
             $r14.Status | Should -Be 'applied'
             $r14.Content | Should -Match '(?s)^# quake-defaults-schema: 1\n\[general\]\nimport = \["quake-defaults\.toml"\]'
-            $r14.Content | Should -Not -Match 'C:\\\\Users'
+            $r14.Content | Should -Not -Match 'C:\\\\Example'
             $r14.Content | Should -Match 'opacity = 0\.80'
             $r14.Content | Should -Match 'action = "SpawnNewInstance"'
         }
@@ -417,7 +417,7 @@ bindings = [
             $r14 = Merge-QuakeAlacrittyManagedImport -Content $script:legacyToml -AlacrittyVersion '0.14.0' -TargetDir $script:managedDir
             $r13 = Merge-QuakeAlacrittyManagedImport -Content $r14.Content -AlacrittyVersion '0.13.3' -TargetDir $script:managedDir
             $r13.Status | Should -Be 'applied'
-            $r13.Content | Should -Match '(?s)^# quake-defaults-schema: 1\nimport = \["C:\\\\Users\\\\tester\\\\AppData\\\\Roaming\\\\alacritty\\\\quake-defaults\.toml"\]'
+            $r13.Content | Should -Match '(?s)^# quake-defaults-schema: 1\nimport = \["C:\\\\Example\\\\Profiles\\\\user\\\\AppData\\\\Roaming\\\\alacritty\\\\quake-defaults\.toml"\]'
             $r13.Content | Should -Not -Match '(?m)^\[general\]$'
             $r13.Content | Should -Match 'opacity = 0\.80'
         }
@@ -492,7 +492,7 @@ bindings = [
 
     Context 'Remove-QuakeAlacrittyManagedImport' {
         BeforeAll {
-            $script:removeDir = 'C:\Users\tester\AppData\Roaming\alacritty'
+            $script:removeDir = 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $script:userToml = @'
 # My legacy config
 [window]

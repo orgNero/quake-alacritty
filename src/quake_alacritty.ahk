@@ -4497,12 +4497,12 @@ QuakeShellProfileSelfTest()
         bashLaunch.args == '-e "C:\Program Files\Git\bin\bash.exe" --login -i',
         bashLaunch.args)
 
-    welcome := BuildShellLaunchArgs(profiles["powershell"], true, "C:\Users\me\welcome.ps1", "tip")
+    welcome := BuildShellLaunchArgs(profiles["powershell"], true, "C:\Example\Profiles\user\welcome.ps1", "tip")
     QShellCase(state, "PowerShell welcome command",
-        welcome.args == '-e "powershell.exe" -NoLogo -NoExit -ExecutionPolicy Bypass -File "C:\Users\me\welcome.ps1" -TipOnly -Startup' && welcome.helpMode == "",
+        welcome.args == '-e "powershell.exe" -NoLogo -NoExit -ExecutionPolicy Bypass -File "C:\Example\Profiles\user\welcome.ps1" -TipOnly -Startup' && welcome.helpMode == "",
         welcome.args)
 
-    cmdLaunch := BuildShellLaunchArgs(profiles["cmd"], true, "C:\Users\me\welcome.ps1", "tip")
+    cmdLaunch := BuildShellLaunchArgs(profiles["cmd"], true, "C:\Example\Profiles\user\welcome.ps1", "tip")
     QShellCase(state, "CMD gets no help or env",
         cmdLaunch.args == '-e "cmd.exe"' && cmdLaunch.helpMode == "" && cmdLaunch.useWslEnv == false,
         cmdLaunch.args)

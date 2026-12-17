@@ -48,14 +48,14 @@ Describe 'Managed Alacritty defaults' {
         }
 
         It 'is already migrated for 0.14+ and converts to the 0.13 top-level form' {
-            $dir = 'C:\Users\tester\AppData\Roaming\alacritty'
+            $dir = 'C:\Example\Profiles\user\AppData\Roaming\alacritty'
             $modern = Merge-QuakeAlacrittyManagedImport -Content $script:templateText -AlacrittyVersion '0.14.0' -TargetDir $dir
             $modern.Status | Should -Be 'unchanged'
             $modern.Content | Should -Be $script:templateText
 
             $legacy = Merge-QuakeAlacrittyManagedImport -Content $script:templateText -AlacrittyVersion '0.13.3' -TargetDir $dir
             $legacy.Status | Should -Be 'applied'
-            $legacy.Content | Should -Match '(?m)^import = \["C:\\\\Users\\\\tester\\\\AppData\\\\Roaming\\\\alacritty\\\\quake-defaults\.toml"\]$'
+            $legacy.Content | Should -Match '(?m)^import = \["C:\\\\Example\\\\Profiles\\\\user\\\\AppData\\\\Roaming\\\\alacritty\\\\quake-defaults\.toml"\]$'
             $legacy.Content | Should -Not -Match '(?m)^\[general\]$'
             $legacy.Content | Should -Match 'opacity = 0\.70'
         }
