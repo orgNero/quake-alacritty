@@ -46,6 +46,7 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
 * **In-Terminal Startup Help Hint & Cheat Sheet (`quake-help`, `quake-env`):** Displays a sleek 1-line reminder (`💡 Tip: Type 'quake-help' to view keyboard shortcuts`) on every terminal start. Configurable via `ShowHelpOnStart` in `config.ini` (`tip` for sleek 1-line hint, `banner` for full 20-line table, `none` for silent startup, `first-run` for a one-time tip after install — the one-time tip is remembered in `%APPDATA%\alacritty\.first-run-consumed`, so switching to `first-run` later usually shows nothing). Running `quake-help` displays the full electric cyan quickstart cheat sheet on demand anytime, while `quake-env` inspects your setup (OS, AutoHotkey, Alacritty, displays) and copies formatted Markdown to the clipboard for rapid bug reporting.
 * **One-Word Updates (`quake-update`):** `quake-update` checks for a newer release and upgrades a Git clone in place (fast-forward pull + installer), and re-deploys when the clone is already ahead of the installed copy. ZIP installs download the release archive, verify it against the required SHA-256 published in the release notes (refusing any release without one), and run the extracted installer. `quake-update --check` (`-Check` in PowerShell) reports the version without changing anything.
 * **Once-a-Day Update Notice:** When the cached background check has seen a newer published release, terminal startup prints a single line — `⬆ Update available: vX (you have vY). Type 'quake-update'.` — at most once per calendar day. The line comes from the local cache only (no network on launch), `quake-help` shows it while an update is pending, and `QUAKE_SHOW_HELP=none` suppresses startup messages.
+* **Taskbar & Alt-Tab Declutter (`HideFromTaskbar=on`):** Optional tool-window mode removes visor panes from the taskbar and Alt-Tab while keeping the tray icon and every pane as a separate Alacritty window. The extended style is reapplied before every show/move and during work-area reconciliation, focus handoff is unchanged, and disabling the option + reloading (or tray Exit) restores normal entries without closing terminals. Default is `off`.
 * **Taskbar Awareness:** Respects custom work areas (such as left-docked taskbars) using `MonitorGetWorkArea`.
 
 ---
@@ -255,6 +256,11 @@ TileLayout=bottom
 ; right-stacked:      2 stacked panes on Right half, desktop open on Left
 TwoPaneLayout=side-by-side-visor
 
+; Hide visor panes from the taskbar and Alt-Tab (on | off; default off)
+; Panes remain separate Alacritty windows; the tray icon remains visible.
+; Recover with the toggle hotkey, tray Reload, or set off and Reload (tray Exit also restores entries).
+HideFromTaskbar=off
+
 [Hotkeys]
 ; Values are AutoHotkey key strings. Anything after a ';' on the same line is
 ; ignored, so keep comments on their own line (the installer writes them that way).
@@ -303,7 +309,7 @@ Program=cmd.exe
 > After saving changes in `config.ini`, press **`Alt + Ctrl + R`** while inside Alacritty to instantly reload settings without restarting the terminal!
 
 > [!NOTE]
-> Out-of-range or unrecognized values are not silently replaced. A bad `BorderGap`, `VisorHeightPercent`, `MultiMonitorMode`, `ShowHelpOnStart` or `DefaultShell` value (including a `DefaultShell` naming a profile without a `Program`) is reported in a dialog at startup and stays reachable from the tray menu under **Config warnings**; the rest of the file still loads. Hotkey values may carry a trailing `; comment` — text after the first `;` is ignored. A hotkey string that is still invalid binds nothing and is reported at startup (tray tooltip plus the same **Config warnings** entry), and a failed `ToggleVisor` falls back to `#sc029` while saying so. Every config and binding problem is also written to `quake.log`; see **Diagnostics log** below.
+> Out-of-range or unrecognized values are not silently replaced. A bad `BorderGap`, `VisorHeightPercent`, `MultiMonitorMode`, `ShowHelpOnStart`, `HideFromTaskbar` or `DefaultShell` value (including a `DefaultShell` naming a profile without a `Program`, or a `HideFromTaskbar` value other than `on`/`off`) is reported in a dialog at startup and stays reachable from the tray menu under **Config warnings**; the rest of the file still loads. Hotkey values may carry a trailing `; comment` — text after the first `;` is ignored. A hotkey string that is still invalid binds nothing and is reported at startup (tray tooltip plus the same **Config warnings** entry), and a failed `ToggleVisor` falls back to `#sc029` while saying so. Every config and binding problem is also written to `quake.log`; see **Diagnostics log** below.
 >
 > Values must stay **ASCII**. The file is deployed as UTF-8, but Windows reads INI values through the system ANSI code page (only UTF-16 files are treated as Unicode), so a non-ASCII path such as `C:\Users\José` is not supported. Comments may be UTF-8 — they are never parsed as values.
 
@@ -392,6 +398,23 @@ args = ["~"]
 
 ---
 
+### Hiding Panes from the Taskbar & Alt-Tab (`HideFromTaskbar`)
+
+By default (`HideFromTaskbar=off`), every visor pane is a normal top-level window with its own taskbar button and Alt-Tab entry. Set the option under `[Appearance]` in `config.ini` to hide panes from both surfaces:
+
+```ini
+[Appearance]
+HideFromTaskbar=on
+```
+
+- **Default & effect:** Absent/empty or `off` keeps normal taskbar/Alt-Tab entries; `on` applies `WS_EX_TOOLWINDOW` to each Alacritty pane (and clears `WS_EX_APPWINDOW`). Any other non-empty value logs/raises a config warning and falls back to `off`.
+- **What stays the same:** Every pane remains a separate `alacritty.exe` window with its own shell/profile; layout geometry, DPI/work-area math, click-through seams, focus handoff and the tray icon are unchanged. The tray icon remains the reliable anchor while panes are absent from the taskbar/Alt-Tab.
+- **Deterministic reapply:** The style is applied before each pane is shown and after each successful tile move (`TileAlacritty`), covering spawn, show/hide, `Alt + R` / `Alt + L`, close rebalance, display change, startup and work-area retiles; `ReconcileWorkAreas` also re-applies it to visible tracked panes after a dropped style (for example an Alacritty config reload or a DPI-only change). Steady state is a single style read with no Win32 write. Repeated drops are logged as `taskbar: re-applied WS_EX_TOOLWINDOW to pane <hwnd> (<n>x)` in `quake.log`.
+- **Recovery route:** The global toggle hotkey (`Win + §`) still enumerates styled panes and re-tiles them onto the work area (including a pane left off-screen); tray → **Reload** (or `Alt + Ctrl + R`) reverts panes and re-applies the current config; set `HideFromTaskbar=off` and reload to restore normal taskbar/Alt-Tab entries without restarting terminals, and tray → **Exit** also reverts styles on exit. A dedicated Settings hub for this toggle is planned in IDEA-005; until then edit `config.ini` and reload.
+- **Trade-off:** While `HideFromTaskbar=on`, panes intentionally have no taskbar buttons and no Alt-Tab entries — switch to them with `Win + §` or the tray menu. Tray diagnostics report `Taskbar: HideFromTaskbar=...; styled panes=N`.
+
+---
+
 ## 🗑️ Uninstallation
 
 To cleanly remove Quake Alacritty, run the uninstaller:
@@ -418,7 +441,7 @@ The uninstaller:
 
 ### Development & Tests
 
-The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition, direction and shell-profile vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction, 8 profile cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
+The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition, direction, shell-profile and taskbar-declutter vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction, 8 profile, 6 taskbar cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
 
 Official release ZIP archives carry build provenance attestations; see [SECURITY.md#build-provenance](SECURITY.md#build-provenance) for verification using `gh attestation verify`.
 
@@ -492,7 +515,7 @@ Official release ZIP archives carry build provenance attestations; see [SECURITY
 
 **Diagnostics log (`quake.log`)**
 - Every failure that used to be silent is appended to `%APPDATA%\alacritty\quake.log`: rejected config values, failed hotkey bindings (including a `ToggleVisor` fallback), failed window moves, monitor migrations, shell-resolution problems and update-check outcomes. The file is UTF-8, append-only, and rotates once at 256 KB (`quake.log.1`).
-- Right-click the tray icon → **Open log** to read it, or **Copy diagnostics** to copy a report to the clipboard. The report contains the version, AutoHotkey/Windows versions, monitor layout, resolved legacy shell, default shell profile id, configured profile ids (program paths shortened), pane count, config problems and the last 40 log lines, with `%APPDATA%`/`%USERPROFILE%` shortened to tokens so it is safe to paste into a public issue.
+- Right-click the tray icon → **Open log** to read it, or **Copy diagnostics** to copy a report to the clipboard. The report contains the version, AutoHotkey/Windows versions, monitor layout, resolved legacy shell, default shell profile id, configured profile ids (program paths shortened), pane count, `Taskbar: HideFromTaskbar=<on|off>; styled panes=<n>`, config problems and the last 40 log lines, with `%APPDATA%`/`%USERPROFILE%` shortened to tokens so it is safe to paste into a public issue.
 - `TrayTip` notifications are dropped when Windows notifications are off, so the log and the **Config warnings** tray entry are the reliable record — not the toast.
 
 **A pane landed on the wrong monitor after unplugging one**
@@ -500,6 +523,9 @@ Official release ZIP archives carry build provenance attestations; see [SECURITY
 
 **The layout did not follow a taskbar/resolution change**
 - The idle watchdog reconciles work areas about once a second; a taskbar move or resolution change retiles within about one second plus the 500 ms display debounce. A DPI-only change that leaves the physical work area unchanged is invisible by design and does not retile.
+
+**A pane is missing from the taskbar/Alt-Tab or disappeared off-screen**
+- With `HideFromTaskbar=on`, panes intentionally have no taskbar button or Alt-Tab entry; the tray icon remains. Press **`Win + §`** (or right-click the tray icon → **Reload** / **Exit**) to show, re-tile or restore them. A pane left off-screen is recovered by `Win + §` or tray → **Reload**, which re-tiles visible workspaces. To restore normal taskbar/Alt-Tab entries without closing terminals, set `HideFromTaskbar=off` in `config.ini` and reload (`Alt + Ctrl + R` or tray → **Reload**); tray **Exit** also reverts the style. Repeated style drops are recorded as `taskbar:` lines in `quake.log`; tray **Copy diagnostics** reports `Taskbar: HideFromTaskbar=...; styled panes=...`.
 
 **A closed pane takes about a second to re-tile**
 - A non-blocking per-pane `SetWinEventHook` (`EVENT_OBJECT_DESTROY`) watcher normally rebalances immediately; the one-second poll is the backstop. Check `quake.log` for `(event)` lines to see which path handled the close.

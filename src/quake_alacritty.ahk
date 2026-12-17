@@ -23,6 +23,7 @@ global g_MultiMonitorMode   := "isolated"
 global g_ShowHelpOnStart    := "tip"
 global g_FirstRun           := false
 global g_StartingDirectory  := "~"
+global g_HideFromTaskbar    := false  ; [Appearance] HideFromTaskbar=on|off (IDEA-002)
 global g_AppVersion         := "unknown"
 global g_SelfTest           := false
 global g_SelfTestConfig     := ""
@@ -34,6 +35,14 @@ global g_ShellProfiles      := Map()  ; id -> {id,label,program,args,startDir,li
 global g_HwndProfile        := Map()  ; pane hwnd -> resolved profile id ("" = legacy)
 global g_WslDistroCache     := Map()  ; lower distro name -> validation result
 global g_WSL_LIST_TIMEOUT_MS := 800
+
+; Tool-window taskbar/Alt-Tab declutter (IDEA-002). Styles are applied only to
+; tracked Alacritty panes while g_HideFromTaskbar is on; metadata remembers
+; whether WS_EX_APPWINDOW was originally present so disable/reload can restore it.
+global g_WS_EX_TOOLWINDOW    := 0x80
+global g_WS_EX_APPWINDOW     := 0x40000
+global g_GWL_EXSTYLE         := -20
+global g_ToolWindowMeta      := Map()  ; pane hwnd -> {restoreAppWindow, reapplies}
 
 ; Terminal executable resolution (never launch a bare "alacritty.exe")
 global g_AlacrittyExe            := ""   ; resolved executable (session cache)
@@ -199,6 +208,7 @@ JoinArray(items, separator)
 LoadConfig()
 {
     global g_ConfigFile, g_BorderGap, g_BorderColor, g_VisorHeightPercent, g_MultiMonitorMode, g_ShowHelpOnStart, g_FirstRun, g_StartingDirectory
+    global g_HideFromTaskbar
     global g_AlacrittyConfiguredPath
     global g_ConfigWarnings
     global g_TileLayout, g_TwoPaneLayout, g_KeyCycleLayout
@@ -323,6 +333,12 @@ LoadConfig()
         tpVal := Trim(StrLower(IniRead(g_ConfigFile, "Appearance", "TwoPaneLayout", "side-by-side-visor")))
         if (tpVal == "side-by-side-visor" || tpVal == "side-by-side-full" || tpVal == "top-bottom" || tpVal == "horizontal-full" || tpVal == "horizontal" || tpVal == "left-stacked" || tpVal == "right-stacked")
             g_TwoPaneLayout := (tpVal == "horizontal-full" || tpVal == "horizontal") ? "top-bottom" : tpVal
+
+        tbRaw := IniRead(g_ConfigFile, "Appearance", "HideFromTaskbar", "off")
+        tbResolved := ResolveHideFromTaskbarValue(tbRaw)
+        g_HideFromTaskbar := tbResolved.enabled
+        if (tbResolved.warning != "")
+            AddConfigWarning(tbResolved.warning)
     }
 
     ; 4. [Hotkeys]
@@ -404,6 +420,18 @@ NormalizeHotkey(value)
     if (commentAt)
         text := Trim(SubStr(text, 1, commentAt - 1))
     return text
+}
+
+; Pure parser for [Appearance] HideFromTaskbar (on | off). Absent/empty is off
+; with no warning; any other non-empty value warns and falls back to off.
+ResolveHideFromTaskbarValue(raw)
+{
+    text := Trim(StrLower(String(raw)))
+    if (text == "" || text == "off")
+        return { enabled: false, warning: "" }
+    if (text == "on")
+        return { enabled: true, warning: "" }
+    return { enabled: false, warning: "HideFromTaskbar=" . raw . " is not on|off; using off." }
 }
 
 ; Helper: records a rejected config value instead of silently substituting a
@@ -749,9 +777,121 @@ CreateDivider(mon, rect, color)
 ; Window Discovery & Synchronization
 ; -------------------------------------------------------------
 
+; -------------------------------------------------------------
+; Taskbar & Alt-Tab Declutter (IDEA-002)
+; -------------------------------------------------------------
+; Pure style model: WS_EX_TOOLWINDOW removes a top-level unowned window from
+; the taskbar and Alt-Tab; WS_EX_APPWINDOW forces it there, so hide clears it
+; and restore puts it back only when the pane originally had it. All other
+; extended-style bits are preserved.
+ComputeHiddenTaskbarExStyle(exStyle)
+{
+    return (exStyle | 0x80) & ~0x40000
+}
+
+ComputeRestoredTaskbarExStyle(exStyle, restoreAppWindow)
+{
+    restored := exStyle & ~0x80
+    if (restoreAppWindow)
+        restored := restored | 0x40000
+    return restored
+}
+
+; Applies the hidden style to one tracked Alacritty pane. First call records
+; whether WS_EX_APPWINDOW was present; steady state is one style read and no
+; Win32 write. Each successful re-apply after a dropped style increments
+; `reapplies` and logs once per increment past the first.
+ApplyPaneTaskbarStyle(hwnd)
+{
+    global g_HideFromTaskbar, g_ToolWindowMeta, g_GWL_EXSTYLE
+    if (!g_HideFromTaskbar)
+        return
+    if (!hwnd || !WinExist("ahk_id " hwnd))
+        return
+
+    try exStyle := WinGetExStyle("ahk_id " hwnd)
+    catch {
+        return
+    }
+
+    tracked := g_ToolWindowMeta.Has(hwnd)
+    if (!tracked)
+    {
+        meta := { restoreAppWindow: (exStyle & 0x40000) != 0, reapplies: 0 }
+        g_ToolWindowMeta[hwnd] := meta
+    }
+    else
+        meta := g_ToolWindowMeta[hwnd]
+
+    hidden := ComputeHiddenTaskbarExStyle(exStyle)
+    if (hidden == exStyle)
+        return
+
+    if (tracked)
+    {
+        meta.reapplies += 1
+        if (meta.reapplies > 1)
+            LogWrite("WARN", "taskbar: re-applied WS_EX_TOOLWINDOW to pane " . hwnd . " (" . meta.reapplies . "x)")
+    }
+
+    if (!ApplyPaneExStyle(hwnd, hidden))
+        return
+}
+
+; Restores one pane's pre-toggle extended style and drops its metadata (also
+; drops dead hwnds). Safe to call when HideFromTaskbar is off.
+RevertPaneTaskbarStyle(hwnd)
+{
+    global g_ToolWindowMeta
+    if (!g_ToolWindowMeta.Has(hwnd))
+        return
+    meta := g_ToolWindowMeta[hwnd]
+    g_ToolWindowMeta.Delete(hwnd)
+    if (!hwnd || !WinExist("ahk_id " hwnd))
+        return
+
+    try exStyle := WinGetExStyle("ahk_id " hwnd)
+    catch {
+        return
+    }
+    restored := ComputeRestoredTaskbarExStyle(exStyle, meta.restoreAppWindow)
+    if (restored == exStyle)
+        return
+    ApplyPaneExStyle(hwnd, restored)
+}
+
+RevertAllPaneTaskbarStyles()
+{
+    global g_ToolWindowMeta
+    hwnds := []
+    for hwnd, meta in g_ToolWindowMeta
+        hwnds.Push(hwnd)
+    for hwnd in hwnds
+        RevertPaneTaskbarStyle(hwnd)
+}
+
+; Shared Win32 write: SetWindowLongPtr(GWL_EXSTYLE) + SWP_FRAMECHANGED without
+; moving, sizing, changing Z-order or activating the pane.
+ApplyPaneExStyle(hwnd, style)
+{
+    global g_GWL_EXSTYLE
+    try {
+        if (A_PtrSize = 8)
+            DllCall("SetWindowLongPtrW", "Ptr", hwnd, "Int", g_GWL_EXSTYLE, "Ptr", style, "Ptr")
+        else
+            DllCall("SetWindowLongW", "Ptr", hwnd, "Int", g_GWL_EXSTYLE, "Ptr", style, "Ptr")
+        DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x37)
+        return true
+    } catch as err {
+        LogWrite("WARN", "taskbar: style update failed for pane " . hwnd . ": " . err.Message)
+        return false
+    }
+}
+
 ; Helper: Filters out ghost/helper windows and only keeps true terminal windows
 GetAlacrittyWindows()
 {
+    global g_HideFromTaskbar, g_ToolWindowMeta
     DetectHiddenWindows true
     realList := []
     for hwnd in WinGetList("ahk_exe alacritty.exe")
@@ -763,8 +903,11 @@ GetAlacrittyWindows()
         ; Strict filter:
         ; 1. The genuine Alacritty terminal window on Windows has class "Window Class"
         ; 2. Excludes Nvidia OpenGL buffers ("NVOpenGLPbuffer"), event targets ("Winit Thread Event Target"),
-        ;    tool windows, and owned child windows
-        if (cls != "Window Class" || (exStyle & 0x80) || hasOwner)
+        ;    owned child windows, and tool windows unless HideFromTaskbar=on (or
+        ;    the pane is tracked, so styled panes stay enumerable during revert).
+        if (cls != "Window Class" || hasOwner)
+            continue
+        if ((exStyle & 0x80) && !g_HideFromTaskbar && !g_ToolWindowMeta.Has(hwnd))
             continue
 
         realList.Push(hwnd)
@@ -1243,6 +1386,7 @@ TileAlacritty(targetMon := 0, syncWindows := true)
     for hwnd in windows
     {
         try {
+            ApplyPaneTaskbarStyle(hwnd)
             WinShow("ahk_id " hwnd)
             WinSetAlwaysOnTop(1, "ahk_id " hwnd)
         }
@@ -1269,7 +1413,10 @@ TileAlacritty(targetMon := 0, syncWindows := true)
         return
     }
     for idx, rect in layout.panes
-        MovePane(windows[idx], rect.x, rect.y, rect.w, rect.h)
+    {
+        if MovePane(windows[idx], rect.x, rect.y, rect.w, rect.h)
+            ApplyPaneTaskbarStyle(windows[idx])
+    }
     for rect in layout.dividers
         CreateDivider(targetMon, rect, g_BorderColor)
 }
@@ -3320,11 +3467,13 @@ OnPaneDestroyEvent(hWinEventHook, event, hwnd, idObject, idChild, idEventThread,
 
 OnPaneClosed(hwnd)
 {
-    global g_LayoutLock, g_Workspaces, g_HwndProfile
+    global g_LayoutLock, g_Workspaces, g_HwndProfile, g_ToolWindowMeta
 
     UnwatchPaneClose(hwnd)
     if (g_HwndProfile.Has(hwnd))
         g_HwndProfile.Delete(hwnd)
+    if (g_ToolWindowMeta.Has(hwnd))
+        g_ToolWindowMeta.Delete(hwnd)
     if (WinExist("ahk_id " hwnd))
         return
     if (g_LayoutLock > 0)
@@ -3413,12 +3562,11 @@ ArmWatchdogFast()
     ApplyWatchdogInterval()
 }
 
-; Drops profile mappings for panes that vanished without a destroy event.
+; Drops profile and taskbar-style metadata for panes that vanished without a
+; destroy event.
 PruneHwndProfiles()
 {
-    global g_HwndProfile
-    if (g_HwndProfile.Count == 0)
-        return
+    global g_HwndProfile, g_ToolWindowMeta
     dead := []
     for hwnd, profileId in g_HwndProfile
     {
@@ -3427,6 +3575,14 @@ PruneHwndProfiles()
     }
     for hwnd in dead
         g_HwndProfile.Delete(hwnd)
+    deadMeta := []
+    for hwnd, meta in g_ToolWindowMeta
+    {
+        if (!WinExist("ahk_id " hwnd))
+            deadMeta.Push(hwnd)
+    }
+    for hwnd in deadMeta
+        g_ToolWindowMeta.Delete(hwnd)
 }
 
 ; Switches the timer between fast and idle based on g_WatchdogFastUntil, but only
@@ -3495,6 +3651,13 @@ ReconcileWorkAreas()
                 if (IsObject(g_MonitorDescriptors) && ws.monId >= 1 && ws.monId <= g_MonitorDescriptors.Length)
                     g_MonitorDescriptors[ws.monId].dpi := dpi
                 LogWrite("INFO", "dpi: " . key . " -> " . dpi)
+            }
+            ; Catch a style dropped by an Alacritty config reload or a DPI-only
+            ; change that did not trigger a retile/move.
+            for hwnd in ws.windows
+            {
+                if (WinExist("ahk_id " hwnd))
+                    ApplyPaneTaskbarStyle(hwnd)
             }
         }
     } finally {
@@ -3787,6 +3950,7 @@ BuildDiagnosticsText()
 {
     global g_AppVersion, g_ConfigFile, g_LogPath, g_ConfigWarnings, g_BindingFailures
     global g_MultiMonitorMode, g_ShowHelpOnStart, g_FirstRun, g_DefaultShell, g_ShellProfiles
+    global g_HideFromTaskbar, g_ToolWindowMeta
 
     lines := []
     lines.Push("Quake Alacritty v" . g_AppVersion)
@@ -3806,6 +3970,13 @@ BuildDiagnosticsText()
     }
     lines.Push("Shell profiles: " . ((profileSummaries.Length > 0) ? JoinArray(profileSummaries, "; ") : "none"))
     lines.Push("Panes: " . GetAlacrittyWindows().Length . " window(s)")
+    styledPanes := 0
+    for hwnd, meta in g_ToolWindowMeta
+    {
+        if (hwnd && WinExist("ahk_id " hwnd))
+            styledPanes += 1
+    }
+    lines.Push("Taskbar: HideFromTaskbar=" . (g_HideFromTaskbar ? "on" : "off") . "; styled panes=" . styledPanes)
     lines.Push("Monitors: " . MonitorGetCount())
     Loop MonitorGetCount() {
         MonitorGetWorkArea(A_Index, &l, &t, &r, &b)
@@ -3948,6 +4119,67 @@ QShellCase(state, name, ok, detail := "")
     }
 }
 
+QTaskbarCase(state, name, ok, detail := "")
+{
+    state.cases += 1
+    if (!ok)
+    {
+        state.failures += 1
+        if (state.firstFailure == "")
+            state.firstFailure := name . (detail != "" ? ": " . detail : "")
+    }
+}
+
+; Pure golden cases for the taskbar declutter model: parser defaults/valid/
+; invalid+warning and extended-style set/clear/preserve/restore/idempotence.
+; Runs no Win32 calls and writes nothing.
+QuakeTaskbarSelfTest()
+{
+    state := { cases: 0, failures: 0, firstFailure: "" }
+
+    absent := ResolveHideFromTaskbarValue("")
+    QTaskbarCase(state, "parser empty -> off, no warning",
+        absent.enabled == false && absent.warning == "", absent.warning)
+
+    on := ResolveHideFromTaskbarValue(" On ")
+    QTaskbarCase(state, "parser on is trimmed and case-insensitive",
+        on.enabled == true && on.warning == "", on.warning)
+
+    off := ResolveHideFromTaskbarValue("OFF")
+    QTaskbarCase(state, "parser off is case-insensitive",
+        off.enabled == false && off.warning == "", off.warning)
+
+    bad := ResolveHideFromTaskbarValue("yes")
+    QTaskbarCase(state, "parser invalid -> off with warning",
+        bad.enabled == false && bad.warning == "HideFromTaskbar=yes is not on|off; using off.",
+        bad.warning)
+
+    orig := 0x00080008  ; 0x80000 + 0x8 unrelated style bits preserved
+    hidden := ComputeHiddenTaskbarExStyle(0x00040008)
+    QTaskbarCase(state, "hidden sets toolwindow and clears appwindow",
+        hidden == 0x88, Format("0x{:X}", hidden))
+
+    QTaskbarCase(state, "hidden preserves unrelated style bits",
+        (ComputeHiddenTaskbarExStyle(orig) & orig) == (orig & ~0x80) && (ComputeHiddenTaskbarExStyle(orig) & 0x80) != 0)
+
+    QTaskbarCase(state, "hidden is idempotent",
+        ComputeHiddenTaskbarExStyle(hidden) == hidden)
+
+    restoredApp := ComputeRestoredTaskbarExStyle(0x88, true)
+    QTaskbarCase(state, "restore puts appwindow back when originally present",
+        restoredApp == 0x40008, Format("0x{:X}", restoredApp))
+
+    restoredPlain := ComputeRestoredTaskbarExStyle(0x88, false)
+    QTaskbarCase(state, "restore clears toolwindow without appwindow",
+        restoredPlain == 0x8, Format("0x{:X}", restoredPlain))
+
+    roundTrip := ComputeRestoredTaskbarExStyle(ComputeHiddenTaskbarExStyle(0x00040008), true)
+    QTaskbarCase(state, "hide/restore round-trips original ex-style",
+        roundTrip == 0x00040008, Format("0x{:X}", roundTrip))
+
+    return { cases: state.cases, failures: state.failures, firstFailure: state.firstFailure }
+}
+
 ; Pure golden cases for the shell profile model: precedence, legacy fallback,
 ; WSL argv/workingDir, quoting, CMD help suppression, inheritance, missing
 ; program and StartDir defaults. Runs no processes and writes nothing.
@@ -4046,7 +4278,7 @@ RunSelfTest()
 {
     global g_AppVersion, g_ConfigFile, g_BindingFailures, g_ConfigWarnings, g_TileLayout, g_TwoPaneLayout
     global g_WATCHDOG_IDLE_MS, g_WATCHDOG_FAST_MS, g_WORKAREA_CHECK_MS
-    global g_DefaultShell, g_ShellProfiles
+    global g_DefaultShell, g_ShellProfiles, g_HideFromTaskbar
 
     LoadConfig()
     ReadAppVersion()
@@ -4067,6 +4299,7 @@ RunSelfTest()
     EmitSelfTest("configWarnings", g_ConfigWarnings.Length)
     EmitSelfTest("tileLayout", g_TileLayout)
     EmitSelfTest("twoPaneLayout", g_TwoPaneLayout)
+    EmitSelfTest("hideFromTaskbar", g_HideFromTaskbar ? "on" : "off")
 
     geo := QuakeGeometrySelfTest()
     EmitSelfTest("geometry_cases", geo.cases)
@@ -4091,6 +4324,12 @@ RunSelfTest()
     EmitSelfTest("profile_failures", sp.failures)
     if (sp.failures > 0)
         EmitSelfTest("profile_firstFailure", sp.firstFailure)
+
+    tb := QuakeTaskbarSelfTest()
+    EmitSelfTest("taskbar_cases", tb.cases)
+    EmitSelfTest("taskbar_failures", tb.failures)
+    if (tb.failures > 0)
+        EmitSelfTest("taskbar_firstFailure", tb.firstFailure)
 
     descs := GetMonitorDescriptors()
     EmitSelfTest("monitor_count", descs.Length)
@@ -4128,7 +4367,7 @@ RunSelfTest()
 
     EmitSelfTest("workspace_map", 1)
 
-    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && sp.failures == 0 && descs.Length == MonitorGetCount() && cbOk == 1 && workAreaStable == 1) ? 1 : 0
+    ok := (g_BindingFailures.Length == 0 && g_ConfigWarnings.Length == 0 && geo.failures == 0 && tr.failures == 0 && dr.failures == 0 && mm.failures == 0 && sp.failures == 0 && tb.failures == 0 && descs.Length == MonitorGetCount() && cbOk == 1 && workAreaStable == 1) ? 1 : 0
     EmitSelfTest("ok", ok)
 
     ExitApp(ok == 1 ? 0 : 1)
@@ -4188,10 +4427,12 @@ MaybeCheckForUpdates()
 ; logoff) never leaves orphan click-through windows behind.
 CleanupOnExit(ExitReason, ExitCode)
 {
-    global g_HwndProfile
+    global g_HwndProfile, g_ToolWindowMeta
     try ClearDividers(0)
+    try RevertAllPaneTaskbarStyles()
     try UnwatchAllPanes()
     g_HwndProfile := Map()
+    g_ToolWindowMeta := Map()
 }
 
 ; WM_CLOSE to the script's main window (used by install.ps1 / uninstall.ps1 for a

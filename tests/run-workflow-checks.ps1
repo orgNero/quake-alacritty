@@ -113,6 +113,15 @@ if (-not (Test-Path -LiteralPath $ahkPath)) {
     if ($ahkContent -notmatch 'BuildShellLaunchArgs') {
         $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'BuildShellLaunchArgs'")
     }
+    if ($ahkContent -notmatch 'HideFromTaskbar') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'HideFromTaskbar'")
+    }
+    if ($ahkContent -notmatch 'ApplyPaneTaskbarStyle') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'ApplyPaneTaskbarStyle'")
+    }
+    if ($ahkContent -notmatch 'g_ToolWindowMeta') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'g_ToolWindowMeta'")
+    }
 }
 
 if ($failures.Count -gt 0) {
