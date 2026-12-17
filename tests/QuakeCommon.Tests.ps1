@@ -94,6 +94,67 @@ Key1 = 1
         }
     }
 
+    Context 'Update-QuakeIniSection' {
+        It 'creates an absent section with its keys' {
+            $res = Update-QuakeIniSection -Content "" -Section 'Shell:wsl' -Values ([ordered]@{ Program = 'wsl.exe'; LinuxStartDir = '~' })
+            $res | Should -Match '\[Shell:wsl\]'
+            $res | Should -Match 'Program=wsl\.exe'
+            $res | Should -Match 'LinuxStartDir=~'
+        }
+
+        It 'appends an absent section at EOF without touching existing sections' {
+            $dest = "# header`n[General]`nFirstRun=true`n"
+            $res = Update-QuakeIniSection -Content $dest -Section 'Shell:cmd' -Values ([ordered]@{ Label = 'Command Prompt'; Program = 'cmd.exe' })
+            $res | Should -Match '# header[\s\S]*\[General\][\s\S]*FirstRun=true[\s\S]*\[Shell:cmd\][\s\S]*Label=Command Prompt[\s\S]*Program=cmd\.exe'
+            $res.IndexOf('[Shell:cmd]') | Should -BeGreaterThan $res.IndexOf('[General]')
+        }
+
+        It 'updates existing keys in place and preserves comments and ordering' {
+            $dest = "# top`n[General]`n; keep me`nFirstRun=true`nDefaultShell=wsl`n; trailing`n"
+            $res = Update-QuakeIniSection -Content $dest -Section 'General' -Values ([ordered]@{ DefaultShell = 'powershell' })
+            $res | Should -Match '# top[\s\S]*; keep me[\s\S]*FirstRun=true[\s\S]*DefaultShell=powershell[\s\S]*; trailing'
+            $res | Should -Not -Match 'DefaultShell=wsl'
+        }
+
+        It 'matches section and key names case-insensitively and does not duplicate' {
+            $dest = "[shell:POWERSHELL]`nLabel=PowerShell`nprogram = powershell.exe`n"
+            $res = Update-QuakeIniSection -Content $dest -Section 'Shell:PowerShell' -Values ([ordered]@{ PROGRAM = 'pwsh.exe' })
+            $res | Should -Match '(?i)program\s*=\s*pwsh\.exe'
+            ([regex]::Matches($res, '(?im)^\s*program\s*=')).Count | Should -Be 1
+            $res | Should -Match 'Label=PowerShell'
+        }
+
+        It 'appends missing keys at the end of the matching section only' {
+            $dest = "[SectionA]`nKey1=1`n`n[SectionB]`nKeyB=2`n"
+            $res = Update-QuakeIniSection -Content $dest -Section 'SectionA' -Values ([ordered]@{ Key1 = '1'; Key2 = '2' })
+            $res | Should -Match '\[SectionA\][\s\S]*Key1=1[\s\S]*Key2=2[\s\S]*\[SectionB\][\s\S]*KeyB=2'
+            ([regex]::Matches($res, '(?m)^Key2=2$')).Count | Should -Be 1
+        }
+
+        It 'is idempotent when values already match' {
+            $dest = "[General]`nDefaultShell=powershell`n`n[Shell:cmd]`nLabel=Command Prompt`nProgram=cmd.exe`n"
+            $first = Update-QuakeIniSection -Content $dest -Section 'General' -Values ([ordered]@{ DefaultShell = 'powershell' })
+            $first | Should -BeExactly $dest
+            $second = Update-QuakeIniSection -Content $first -Section 'Shell:cmd' -Values ([ordered]@{ Label = 'Command Prompt'; Program = 'cmd.exe' })
+            $second | Should -BeExactly $first
+        }
+
+        It 'preserves CRLF line endings when updating and appending' {
+            $dest = "[General]`r`nDefaultShell=wsl`r`n"
+            $res = Update-QuakeIniSection -Content $dest -Section 'General' -Values ([ordered]@{ DefaultShell = 'powershell'; NewKey = '1' })
+            $res | Should -Match "`r`n"
+            ($res -replace "`r`n", '') | Should -Not -Match "`n"
+            $res | Should -Match 'DefaultShell=powershell'
+            $res | Should -Match 'NewKey=1'
+        }
+
+        It 'returns the original text unchanged when no value differs' {
+            $dest = "[General]`n; comment`nDefaultShell = powershell`n"
+            $res = Update-QuakeIniSection -Content $dest -Section 'General' -Values ([ordered]@{ DefaultShell = 'powershell' })
+            $res | Should -BeExactly $dest
+        }
+    }
+
     Context 'Compare-QuakeVersion' {
         It 'returns negative when left is older than right' {
             (Compare-QuakeVersion '0.13.5' '0.14.0') | Should -BeLessThan 0

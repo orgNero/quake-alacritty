@@ -98,6 +98,21 @@ if (-not (Test-Path -LiteralPath $ahkPath)) {
     if ($ahkContent -match 'SetTimer\(WatchdogCheck,\s*250\)') {
         $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must not contain 'SetTimer(WatchdogCheck, 250)'")
     }
+    if ($ahkContent -notmatch 'ShowShellPicker') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'ShowShellPicker'")
+    }
+    if ($ahkContent -notmatch 'g_HwndProfile') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'g_HwndProfile'")
+    }
+    if ($ahkContent -notmatch 'ResolveEffectiveProfileId') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'ResolveEffectiveProfileId'")
+    }
+    if ($ahkContent -notmatch 'ResolveRequestedProfileId') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'ResolveRequestedProfileId'")
+    }
+    if ($ahkContent -notmatch 'BuildShellLaunchArgs') {
+        $failures.Add("WORKFLOW_CHECK_FAIL: src/quake_alacritty.ahk must contain 'BuildShellLaunchArgs'")
+    }
 }
 
 if ($failures.Count -gt 0) {

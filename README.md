@@ -32,6 +32,7 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
     * `right`: 2 left stacked panes (50% height each), 1 right master pane (100% height).
   * **4 Terminals:** Clean 2×2 quad grid (50% width & 50% height each, cyan cross seams).
   * **5+ Terminals:** No cap and no error. The top row gets `ceil(n/2)` equal columns and the bottom row takes the remainder, so 5 panes are 3 top / 2 bottom and 7 are 4 / 3. Panes get narrow rather than spilling off-screen; close a few and the layout re-balances back to the 4-pane grid.
+  * **Mixed-Shell Parallel Panes (`Alt + Enter`, `Alt + Shift + Enter`):** Each pane launches its own shell profile from `config.ini` (`powershell`, `wsl`, `gitbash`, `cmd`) through `alacritty.exe -e`. The picker chooses a profile for a new split; `Alt + Enter` inherits the focused pane's non-default profile, otherwise uses the default. A broken profile logs a warning, shows a non-blocking toast and falls back to the default profile (or the legacy shell).
 * **Adjacent Cyan Dividers:** 
   * Only borders between neighboring terminals are colored (outer screen edges and desktop boundaries remain completely clean and borderless).
   * Rendered as click-through overlay bars (`+E0x20` / `WS_EX_TRANSPARENT`), so mouse selections pass directly into the terminal without interference.
@@ -54,7 +55,8 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
 | Shortcut | Context | Description |
 | :--- | :--- | :--- |
 | **`Win + §`** | **Global** | Toggle terminal visor (shows on the monitor under the mouse cursor; hiding returns focus to the previous window) |
-| **`Alt + Enter`** | Inside Alacritty | Spawn a new split (auto-tiles 1 → 2 → 3 → 4; 5+ panes split into two equal rows, see above) |
+| **`Alt + Enter`** | Inside Alacritty | Spawn a new split (inherits the focused pane's non-default shell profile, otherwise the default; auto-tiles 1 → 2 → 3 → 4; 5+ panes split into two equal rows, see above) |
+| **`Alt + Shift + Enter`** | Inside Alacritty | Open the shell picker menu and spawn a new split with the chosen profile (default marked; Esc/cancel spawns nothing) |
 | **`Alt + W`** / **`Alt + F4`** | Inside Alacritty | Close focused split and smoothly rebalance remaining windows |
 | **`Alt + R`** | Inside Alacritty | Force re-tile / balance windows |
 | **`Alt + L`** | Inside Alacritty | Cycle pane layout mode / master orientation live |
@@ -221,6 +223,10 @@ MultiMonitorMode=isolated
 ShowHelpOnStart=tip
 ; Default starting directory for newly spawned terminal windows (~ or empty defaults to user profile directory)
 StartingDirectory=~
+; Default shell profile id for new panes (powershell | wsl | gitbash | cmd).
+; config.ini profiles win over alacritty.toml [terminal.shell]; absent/empty or
+; invalid falls back to alacritty.toml [terminal.shell] (bare alacritty.exe).
+DefaultShell=powershell
 
 [Appearance]
 ; Seam divider thickness in pixels (0-10; 0 removes the seam entirely)
@@ -258,6 +264,8 @@ ToggleVisor=#sc029
 
 ; Window management shortcuts (active while inside Alacritty)
 SplitWindow=!Enter
+; Shell picker menu: choose a shell profile for the new split (Alt + Shift + Enter)
+ShellPicker=!+Enter
 CloseWindow=!w
 Retile=!r
 CycleLayout=!l
@@ -281,13 +289,21 @@ MoveVisorRight=!^Right
 
 ; Development in-process reload
 ReloadScript=!^r
+
+[Shell:powershell]
+Label=PowerShell
+Program=powershell.exe
+
+[Shell:cmd]
+Label=Command Prompt
+Program=cmd.exe
 ```
 
 > [!TIP]
 > After saving changes in `config.ini`, press **`Alt + Ctrl + R`** while inside Alacritty to instantly reload settings without restarting the terminal!
 
 > [!NOTE]
-> Out-of-range or unrecognized values are not silently replaced. A bad `BorderGap`, `VisorHeightPercent`, `MultiMonitorMode` or `ShowHelpOnStart` value is reported in a dialog at startup and stays reachable from the tray menu under **Config warnings**; the rest of the file still loads. Hotkey values may carry a trailing `; comment` — text after the first `;` is ignored. A hotkey string that is still invalid binds nothing and is reported at startup (tray tooltip plus the same **Config warnings** entry), and a failed `ToggleVisor` falls back to `#sc029` while saying so. Every config and binding problem is also written to `quake.log`; see **Diagnostics log** below.
+> Out-of-range or unrecognized values are not silently replaced. A bad `BorderGap`, `VisorHeightPercent`, `MultiMonitorMode`, `ShowHelpOnStart` or `DefaultShell` value (including a `DefaultShell` naming a profile without a `Program`) is reported in a dialog at startup and stays reachable from the tray menu under **Config warnings**; the rest of the file still loads. Hotkey values may carry a trailing `; comment` — text after the first `;` is ignored. A hotkey string that is still invalid binds nothing and is reported at startup (tray tooltip plus the same **Config warnings** entry), and a failed `ToggleVisor` falls back to `#sc029` while saying so. Every config and binding problem is also written to `quake.log`; see **Diagnostics log** below.
 >
 > Values must stay **ASCII**. The file is deployed as UTF-8, but Windows reads INI values through the system ANSI code page (only UTF-16 files are treated as Unicode), so a non-ASCII path such as `C:\Users\José` is not supported. Comments may be UTF-8 — they are never parsed as values.
 
@@ -300,39 +316,79 @@ blur = true       # Windows 11 Acrylic blur effect
 decorations = "None"
 ```
 
-### Configuring Your Shell (PowerShell, WSL Bash, Git Bash)
-Quake Alacritty natively supports any Windows shell inside Alacritty without forcing PowerShell wrappers. You can change your shell anytime in [`alacritty.toml`](src/alacritty.toml):
+### Configuring Your Shell (PowerShell, WSL Bash, Git Bash, CMD)
 
-**WSL Bash (Ubuntu / Linux):**
+Quake Alacritty supports mixed-shell panes: every pane launches its own shell profile with `alacritty.exe -e "<Program>" <Args>`. Profiles live in `config.ini` under the four built-in ids `powershell`, `wsl`, `gitbash` and `cmd`; `[General] DefaultShell` chooses the default (and picker default).
+
+**Schema (`[Shell:<id>]`):**
+
+| Key | Meaning |
+| --- | --- |
+| `Label` | Display name in the picker (default is the id) |
+| `Program` | Required. Existing path or a name resolved on `PATH` (with `.exe`) |
+| `Args` | Raw argument string appended verbatim after the quoted program |
+| `StartDir` | Non-WSL working directory; empty uses `[General] StartingDirectory` |
+| `LinuxStartDir` | WSL landing directory (default `~`) |
+| `WslDistro` | Optional WSL distro name (`wsl.exe -d <WslDistro> ...`) |
+
+Unknown `[Shell:*]` sections are ignored. The `config.ini` template ships `[Shell:powershell]` and `[Shell:cmd]`; the installer adds `[Shell:gitbash]` and `[Shell:wsl]` when it discovers Git Bash / WSL on the machine.
+
+**Precedence:** `config.ini` profiles win. When `DefaultShell` is absent/empty, or names no profile with a non-empty `Program`, the existing `alacritty.toml [terminal.shell]` block is used as a fallback and launches bare `alacritty.exe` (no `-e`) as before. A resolved profile always launches through `-e`. A non-empty unknown `DefaultShell` or a named profile with an empty `Program` raises a **Config warnings** entry and falls back to the legacy path.
+
+```ini
+[General]
+DefaultShell=powershell
+
+[Shell:powershell]
+Label=PowerShell
+Program=powershell.exe
+
+[Shell:wsl]
+Label=WSL
+Program=wsl.exe
+Args=~
+LinuxStartDir=~
+; WslDistro=Ubuntu-22.04
+
+[Shell:gitbash]
+Label=Git Bash
+Program=C:\Program Files\Git\bin\bash.exe
+Args=--login -i
+
+[Shell:cmd]
+Label=Command Prompt
+Program=cmd.exe
+```
+
+**WSL rules:** A WSL profile never receives a Windows working directory. Its argv is `wsl.exe [-d <WslDistro>] <LinuxStartDir>` (default `~`), so panes land in the Linux home. `StartDir` applies only to non-WSL profiles. When `WslDistro` is set, the installer/runtime validates it against a short bounded `wsl.exe --list --quiet` check (cached per session; timeout or unparseable output assumes present).
+
+| profile | startup tip/banner | `quake-help` / `quake-env` / `quake-update` |
+| --- | --- | --- |
+| PowerShell (`powershell`) | yes (`welcome.ps1`) | yes |
+| Git Bash (`gitbash`) | yes (`QUAKE_SHOW_HELP`) | yes (written to `~/.bashrc`) |
+| WSL (`wsl`) | yes, via `WSLENV` (`QUAKE_SHOW_HELP/u`) | **no** — launch-only; no file is written inside the distro |
+| CMD (`cmd`) | no | no |
+
+**Picker and inheritance:** `Alt + Shift + Enter` opens a transient menu of usable profiles in fixed order (`powershell`, `wsl`, `gitbash`, `cmd`), with the default marked; choosing an item spawns a new split with that profile. Esc/cancel spawns nothing and returns focus to the visor if focus left it. `Alt + Enter` inherits the focused pane's profile only when that pane maps to a non-default profile, otherwise it uses the default.
+
+**Failure handling:** A missing executable or a removed `WslDistro` writes one `WARN` line to `quake.log` naming the profile and failure, shows one non-blocking `TrayTip`, then launches the default profile. If the default profile is broken too, it falls back to the legacy bare launch. A broken profile never spawns a crashing pane.
+
+**WSL is launch-only in this release.** No helper block is installed inside a distro and the once-a-day update notice does not appear in WSL; the startup tip crosses the Windows/Linux boundary because `QUAKE_SHOW_HELP` is exported through `WSLENV`.
+
+The `alacritty.toml [terminal.shell]` block remains the fallback (for installs without `config.ini` profiles or with `DefaultShell` cleared); keeping it unchanged preserves the pre-profile behaviour:
+
+```toml
+# Fallback only — ignored when config.ini has a usable DefaultShell profile
+[terminal.shell]
+program = "powershell.exe"
+```
+
+WSL fallback example:
 ```toml
 [terminal.shell]
 program = "wsl.exe"
 args = ["~"]
 ```
-
-**Git Bash (MSYS2):**
-```toml
-[terminal.shell]
-program = "C:\\Program Files\\Git\\bin\\bash.exe"
-args = ["--login", "-i"]
-```
-
-**PowerShell:**
-```toml
-[terminal.shell]
-program = "powershell.exe"
-```
-
-| shell | startup tip/banner | `quake-help` / `quake-env` / `quake-update` |
-| --- | --- | --- |
-| PowerShell | yes (`welcome.ps1`) | yes |
-| Git Bash | yes (`QUAKE_SHOW_HELP`) | yes (written to `~/.bashrc`) |
-| WSL | yes, via `WSLENV` (`QUAKE_SHOW_HELP/u`) | **no** — launch-only; no file is written inside the distro |
-| CMD | no | no |
-
-**WSL is launch-only in this release.** No helper block is installed inside a distro and the once-a-day update notice does not appear in WSL; the startup tip crosses the Windows/Linux boundary because `QUAKE_SHOW_HELP` is exported through `WSLENV`.
-
-An installed WSL block carries `args = ["~"]`, so panes start in the Linux home. `StartingDirectory` sets a **Windows** working directory and cannot be a Linux cwd; WSL users who want another landing directory edit the `args` line in `[terminal.shell]`.
 
 ---
 
@@ -362,7 +418,7 @@ The uninstaller:
 
 ### Development & Tests
 
-The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition and direction vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
+The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition, direction and shell-profile vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction, 8 profile cases). The geometry module is shipped as `quake_layout.ahk`, and the release ZIP now has 15 files. Test files and development scripts are repository-only and are not part of the release ZIP artifact.
 
 Official release ZIP archives carry build provenance attestations; see [SECURITY.md#build-provenance](SECURITY.md#build-provenance) for verification using `gh attestation verify`.
 
@@ -436,7 +492,7 @@ Official release ZIP archives carry build provenance attestations; see [SECURITY
 
 **Diagnostics log (`quake.log`)**
 - Every failure that used to be silent is appended to `%APPDATA%\alacritty\quake.log`: rejected config values, failed hotkey bindings (including a `ToggleVisor` fallback), failed window moves, monitor migrations, shell-resolution problems and update-check outcomes. The file is UTF-8, append-only, and rotates once at 256 KB (`quake.log.1`).
-- Right-click the tray icon → **Open log** to read it, or **Copy diagnostics** to copy a report to the clipboard. The report contains the version, AutoHotkey/Windows versions, monitor layout, resolved shell, pane count, config problems and the last 40 log lines, with `%APPDATA%`/`%USERPROFILE%` shortened to tokens so it is safe to paste into a public issue.
+- Right-click the tray icon → **Open log** to read it, or **Copy diagnostics** to copy a report to the clipboard. The report contains the version, AutoHotkey/Windows versions, monitor layout, resolved legacy shell, default shell profile id, configured profile ids (program paths shortened), pane count, config problems and the last 40 log lines, with `%APPDATA%`/`%USERPROFILE%` shortened to tokens so it is safe to paste into a public issue.
 - `TrayTip` notifications are dropped when Windows notifications are off, so the log and the **Config warnings** tray entry are the reliable record — not the toast.
 
 **A pane landed on the wrong monitor after unplugging one**

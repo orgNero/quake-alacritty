@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+## Features
+### Minor
+- **Mixed-shell parallel panes (IDEA-006):** each Alacritty pane can now launch its own shell profile from `config.ini` (`[General] DefaultShell` plus `[Shell:powershell|wsl|gitbash|cmd]`) through `alacritty.exe -e "<Program>" <Args>`. Profiles define `Label`, `Program`, `Args`, `StartDir`, `LinuxStartDir` and optional `WslDistro`; unknown `[Shell:*]` sections are ignored and `config.ini` profiles win over `alacritty.toml [terminal.shell]`, which remains the bare-`alacritty.exe` fallback. A transient shell picker on `Alt + Shift + Enter` spawns a chosen profile, `Alt + Enter` inherits a focused pane's non-default profile, and a missing executable or removed `WslDistro` logs a `WARN`, shows one non-blocking `TrayTip` and falls back to the default profile (then legacy). WSL never receives a Windows working directory; CMD gets no startup help/env.
+
+## Configuration & Tooling
+- **`config.ini` template / installer:** added `DefaultShell=powershell`, `ShellPicker=!+Enter`, and `[Shell:powershell]` / `[Shell:cmd]` sections; installer Step 6 seeds `DefaultShell` (migrating from existing `alacritty.toml [terminal.shell]` or `.install-state.json` when absent) and discovers Git Bash/WSL profile sections without overwriting existing profile keys. Added `Update-QuakeIniSection` to `src/quake_common.ps1` for case-insensitive in-place INI updates that preserve comments, ordering and CRLF/LF.
+- **Diagnostics & self-test:** tray diagnostics report the resolved default shell id and configured profile ids; `RunSelfTest()` emits `defaultShell`, `profileCount`, and runs pure `QuakeShellProfileSelfTest()` golden vectors (`profile_cases`, `profile_failures`). `tests/QuakeCommon.Tests.ps1`, `tests/run-selftest.ps1`, `tests/run-workflow-checks.ps1` and `tests/README.md` cover the new INI helper, self-test keys/floor, and picker/profile symbols.
+- **Docs:** `README.md` documents the shortcut picker, config.ini schema/precedence/WSL rules and per-shell help matrix; `src/alacritty.toml` notes the fallback precedence. `VERSION` and `CONFIG_SCHEMA` are unchanged.
+
+---
+
 ## [0.15.1] - 2026-12-16
 
 ## Fixes
