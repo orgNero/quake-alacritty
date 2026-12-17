@@ -1,8 +1,8 @@
 # ⚡ Quake Alacritty Terminal
 
-A sleek, macOS/i3-style drop-down ("visor") terminal setup for **Windows 11** built with **Alacritty** and **AutoHotkey v2**.
+A sleek, macOS/i3-style drop-down ("visor") terminal setup for **Windows 11** (primary) and **Windows 10 1809+** (best-effort) built with **Alacritty** and **AutoHotkey v2**.
 
-Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acrylic background blur, and pixel-accurate click-through cyan seam dividers, re-tiled when the work area changes.
+Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, translucent opacity, and pixel-accurate click-through cyan seam dividers, re-tiled when the work area changes.
 
 [![GitHub Issues](https://img.shields.io/github/issues/orgNero/quake-alacritty?color=38bdf8)](https://github.com/orgNero/quake-alacritty/issues)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -46,6 +46,20 @@ Features mouse-aware multi-monitor detection, dynamic 2×2 quad grid tiling, acr
 * **One-Word Updates (`quake-update`):** `quake-update` checks for a newer release and upgrades a Git clone in place (fast-forward pull + installer), and re-deploys when the clone is already ahead of the installed copy. ZIP installs download the release archive, verify it against the required SHA-256 published in the release notes (refusing any release without one), and run the extracted installer. `quake-update --check` (`-Check` in PowerShell) reports the version without changing anything.
 * **Once-a-Day Update Notice:** When the cached background check has seen a newer published release, terminal startup prints a single line — `⬆ Update available: vX (you have vY). Type 'quake-update'.` — at most once per calendar day. The line comes from the local cache only (no network on launch), `quake-help` shows it while an update is pending, and `QUAKE_SHOW_HELP=none` suppresses startup messages.
 * **Taskbar Awareness:** Respects custom work areas (such as left-docked taskbars) using `MonitorGetWorkArea`.
+
+---
+
+## 🖥️ Platform Support & Limitations
+
+**Support status:** Windows 11 primary; Windows 10 1809+ best-effort.
+
+- **Windows 11 (primary):** Full support and primary test target. The installer detects the OS from the Windows build number (`>= 22000`) because `ProductName` still reports "Windows 10" on Windows 11.
+- **Windows 10 1809+ (build 17763 or newer, best-effort):** Supported on a best-effort, no-regression basis. The installer refuses older builds (below 17763) with a clear error before any file, registry or dependency write — including under `-DryRun` — and prints a best-effort warning on Windows 10. Windows 10 is ESU-only/no-regression support: existing behavior is kept working, but no new Windows 10-specific features are added.
+- **Limitations:**
+  - **No Windows acrylic blur.** Alacritty's `window.blur` option applies only on macOS and KDE Wayland, so it has no effect on Windows 10 or Windows 11; transparency comes from `window.opacity` (translucent opacity) only.
+  - **Manual test coverage only on Windows 10.** GitHub Actions runners are Windows 11/Windows Server builds, so Windows 10 verification is manual (see the matrix in [tests/README.md](tests/README.md)).
+  - **`winget` may be missing.** Windows 10 LTSC and Server editions can lack `winget`; the installer still works, and manual prerequisite installation remains first-class.
+  - **Install state records the OS.** `install.ps1` writes the detected `osName`, `osBuild` and `osUBR` to `.install-state.json`, and `quake-env` reports them.
 
 ---
 
@@ -113,7 +127,7 @@ Install.cmd -Shell wsl -KeyboardLayout us -InstallDependencies -CreateStartupSho
 > **Windows may warn about a downloaded ZIP.** Extracted files carry Mark-of-the-Web, so SmartScreen can show "Windows protected your PC" for the launcher. That is expected for an unsigned script; choose **More info → Run anyway**. If your organisation blocks `.cmd` files outright, run PowerShell manually with `-ExecutionPolicy Bypass` as shown below. Do not disable execution policy machine-wide. On a machine with managed endpoint security (SentinelOne, CrowdStrike Falcon, Defender for Endpoint), see the antivirus/EDR quarantine entry under [Troubleshooting](#-troubleshooting) before running the installer.
 
 > [!NOTE]
-> **Zero setup required beforehand:** Running the installer works immediately on a fresh Windows 11 machine without needing any pre-installed software—it will automatically detect, prompt for, and install all missing dependencies for you.
+> **Zero setup required beforehand:** Running the installer works immediately on a fresh Windows 11 (or Windows 10 1809+) machine without needing any pre-installed software—it will automatically detect, prompt for, and install all missing dependencies for you when `winget` is available. On editions without `winget` (some Windows 10 LTSC/Server builds), install the prerequisites manually first.
 
 > [!NOTE]
 > **First install that had to add Alacritty:** Windows only publishes new `PATH` entries to programs started afterwards. The installer refreshes its own environment and launches the visor with it, and the visor also checks the standard Alacritty folders, so the default `winget` install normally works right away. If `Win + §` still reports that Alacritty cannot be found, log out and back in (or restart) once. At sign-in the Startup shortcut relaunches Quake Alacritty automatically; if you skipped it, start `quake_alacritty.ahk` again, then press the shortcut. Re-running the installer after the reboot is **not** needed.
@@ -154,6 +168,7 @@ Re-running `install.ps1` is a safe upgrade, not a reinstall. The script reads `%
 - **Alacritty 0.13 and 0.14+ import syntax are supported.** Alacritty 0.14+ receives a `[general]` `import = ["quake-defaults.toml"]`; Alacritty 0.13 receives the equivalent top-level absolute `import`. If the existing `alacritty.toml` is unsafe to migrate (an existing `import` key, duplicate `[general]`, or a marker without its import) or the installed Alacritty is older than 0.13, the installer fails closed before deploying files, leaves `alacritty.toml` untouched, prints the exact snippet to add manually, and exits with status `1`.
 - **Running instances are stopped gracefully.** `install.ps1` and `uninstall.ps1` detect AutoHotkey processes through `Win32_Process.CommandLine`, validate the script path, send `WM_CLOSE` so `OnExit` can destroy seam overlays, and only force-kill after a grace period.
 - **Windows "Installed Apps" is updated.** A per-user `HKCU` uninstall entry (version, install location, size, uninstall command) is refreshed on every upgrade and removed by the uninstaller.
+- **OS compatibility is checked first.** The installer refuses Windows builds below 17763 (Windows 10 1809) before touching files, warns on Windows 10 that support is best-effort, and records the detected OS/build (`osName`, `osBuild`, `osUBR`) in `.install-state.json`.
 
 | Flag | What it does |
 | --- | --- |
@@ -295,13 +310,15 @@ ReloadScript=!^r
 >
 > Values must stay **ASCII**. The file is deployed as UTF-8, but Windows reads INI values through the system ANSI code page (only UTF-16 files are treated as Unicode), so a non-ASCII path such as `C:\Users\José` is not supported. Comments may be UTF-8 — they are never parsed as values.
 
-### Adjusting Opacity & Blur
+### Adjusting Opacity
 Edit [`alacritty.toml`](src/alacritty.toml):
 ```toml
 [window]
 opacity = 0.70    # 0.0 is completely transparent, 1.0 is solid
 decorations = "None"
 ```
+
+> **Windows note:** Alacritty's `window.blur` setting has no effect on Windows (it is supported only on macOS and KDE Wayland). Use `opacity` for translucency; shipped templates contain no blur setting, and any blur line already in your own `alacritty.toml` is left untouched.
 
 ### Configuring Your Shell (PowerShell, WSL Bash, Git Bash)
 Quake Alacritty natively supports any Windows shell inside Alacritty without forcing PowerShell wrappers. You can change your shell anytime in [`alacritty.toml`](src/alacritty.toml):
@@ -365,7 +382,7 @@ The uninstaller:
 
 ### Development & Tests
 
-The automated test and linting harness is documented in [tests/README.md](tests/README.md). Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025`. The self-test covers the geometry, monitor-match, transition and direction vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction cases). The geometry module is shipped as `quake_layout.ahk`, the managed defaults ship as `quake-defaults.toml`, and the release ZIP now has 16 files (3 root + 13 source). Test files and development scripts are repository-only and are not part of the release ZIP artifact.
+The automated test and linting harness is documented in [tests/README.md](tests/README.md), including the manual Windows 10 22H2 matrix. Continuous integration runs static analysis (PSScriptAnalyzer), unit test suites (Pester 5), the AutoHotkey v2 self-test, workflow pin assertions, and an installer dry run on `windows-2022` and `windows-2025` (Windows 11/Server builds; Windows 10 remains manual-test coverage). The self-test covers the geometry, monitor-match, transition and direction vectors (floors: 30 geometry, 14 monitor-match, 13 transition, 14 direction cases). The geometry module is shipped as `quake_layout.ahk`, the managed defaults ship as `quake-defaults.toml`, and the release ZIP now has 16 files (3 root + 13 source). Test files and development scripts are repository-only and are not part of the release ZIP artifact.
 
 Official release ZIP archives carry build provenance attestations; see [SECURITY.md#build-provenance](SECURITY.md#build-provenance) for verification using `gh attestation verify`.
 

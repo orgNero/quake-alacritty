@@ -128,6 +128,93 @@ Key1 = 1
             $state = Read-QuakeInstallState -TargetDir $missingDir
             $state | Should -BeNullOrEmpty
         }
+
+        It 'round-trips osName, osBuild and osUBR and preserves them when a later call omits them' {
+            $testDir = Join-Path $script:tempRoot 'state-os-roundtrip'
+            New-Item -ItemType Directory -Path $testDir -Force | Out-Null
+            Write-QuakeInstallState -TargetDir $testDir -Version '0.16.0' -ConfigSchema 2 -GitCommit 'abcdef12' -Shell 'pwsh' -Layout 'quad' -OSName 'Windows 11' -OSBuild 22631 -OSUBR 1
+            $state = Read-QuakeInstallState -TargetDir $testDir
+            $state.osName | Should -Be 'Windows 11'
+            $state.osBuild | Should -Be 22631
+            $state.osUBR | Should -Be 1
+
+            Write-QuakeInstallState -TargetDir $testDir -Version '0.16.1' -ConfigSchema 2 -GitCommit '12345678' -Shell 'pwsh' -Layout 'quad'
+            $rewritten = Read-QuakeInstallState -TargetDir $testDir
+            $rewritten.version | Should -Be '0.16.1'
+            $rewritten.osName | Should -Be 'Windows 11'
+            $rewritten.osBuild | Should -Be 22631
+            $rewritten.osUBR | Should -Be 1
+        }
+    }
+
+    Context 'Get-QuakeWindowsInfo' {
+        It 'reports Windows 11 for build 22631 and 26100' {
+            $w11 = Get-QuakeWindowsInfo -CurrentBuild 22631 -UBR 1 -DisplayVersion '23H2' -Architecture 'AMD64' -WingetAvailable $true
+            $w11.OSName | Should -Be 'Windows 11'
+            $w11.CurrentBuild | Should -Be 22631
+            $w11.UBR | Should -Be 1
+            $w11.Build | Should -Be '22631.1'
+            $w11.DisplayVersion | Should -Be '23H2'
+            $w11.ConPtySupported | Should -BeTrue
+            $w11.HasWinget | Should -BeTrue
+            $w11.CanRunAlacritty | Should -BeTrue
+
+            $w11New = Get-QuakeWindowsInfo -CurrentBuild 26100 -UBR 0 -DisplayVersion '24H2' -Architecture 'AMD64' -WingetAvailable $true
+            $w11New.OSName | Should -Be 'Windows 11'
+            $w11New.Build | Should -Be '26100'
+            $w11New.ConPtySupported | Should -BeTrue
+        }
+
+        It 'reports Windows 10 for build 19045 (22H2)' {
+            $w10 = Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 1234 -DisplayVersion '22H2' -Architecture 'AMD64' -WingetAvailable $false
+            $w10.OSName | Should -Be 'Windows 10'
+            $w10.Build | Should -Be '19045.1234'
+            $w10.DisplayVersion | Should -Be '22H2'
+            $w10.ConPtySupported | Should -BeTrue
+            $w10.HasWinget | Should -BeFalse
+            $w10.CanRunAlacritty | Should -BeTrue
+        }
+
+        It 'uses the build boundary 22000 for Windows 11 and 21999 for Windows 10' {
+            (Get-QuakeWindowsInfo -CurrentBuild 22000 -UBR 0 -DisplayVersion '21H2' -Architecture 'AMD64' -WingetAvailable $true).OSName | Should -Be 'Windows 11'
+            (Get-QuakeWindowsInfo -CurrentBuild 21999 -UBR 0 -DisplayVersion '2009' -Architecture 'AMD64' -WingetAvailable $true).OSName | Should -Be 'Windows 10'
+        }
+
+        It 'uses the ConPTY floor 17763 and rejects 17762' {
+            $floor = Get-QuakeWindowsInfo -CurrentBuild 17763 -UBR 0 -DisplayVersion '1809' -Architecture 'AMD64' -WingetAvailable $true
+            $floor.ConPtySupported | Should -BeTrue
+            $floor.CanRunAlacritty | Should -BeTrue
+
+            $below = Get-QuakeWindowsInfo -CurrentBuild 17762 -UBR 0 -DisplayVersion '1809' -Architecture 'AMD64' -WingetAvailable $true
+            $below.ConPtySupported | Should -BeFalse
+            $below.CanRunAlacritty | Should -BeFalse
+        }
+
+        It 'rejects 32-bit architectures and accepts AMD64/ARM64' {
+            $x86 = Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'x86' -WingetAvailable $true
+            $x86.Architecture | Should -Be 'X86'
+            $x86.CanRunAlacritty | Should -BeFalse
+
+            $arm = Get-QuakeWindowsInfo -CurrentBuild 22631 -UBR 0 -DisplayVersion '23H2' -Architecture 'arm64' -WingetAvailable $true
+            $arm.Architecture | Should -Be 'ARM64'
+            $arm.CanRunAlacritty | Should -BeTrue
+
+            $unknown = Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'Unknown' -WingetAvailable $true
+            $unknown.CanRunAlacritty | Should -BeFalse
+        }
+
+        It 'reports winget availability from the injected value' {
+            (Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'AMD64' -WingetAvailable $true).HasWinget | Should -BeTrue
+            (Get-QuakeWindowsInfo -CurrentBuild 19045 -UBR 0 -DisplayVersion '22H2' -Architecture 'AMD64' -WingetAvailable $false).HasWinget | Should -BeFalse
+        }
+
+        It 'probes the live host and returns a valid OS name and positive build' {
+            $live = Get-QuakeWindowsInfo
+            $live.OSName | Should -Match '^Windows (10|11)$'
+            $live.CurrentBuild | Should -BeGreaterThan 0
+            $live.Build | Should -Match '^\d+'
+            $live.Architecture | Should -Not -BeNullOrEmpty
+        }
     }
 
     Context 'Version and schema discovery' {

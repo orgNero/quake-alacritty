@@ -12,12 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## Features
 ### Minor
 - **Managed Alacritty defaults (`quake-defaults.toml`):** ships project-owned clipboard bindings (`Ctrl+Insert` Copy, `Shift+Insert` Paste) that are overwritten on every install/upgrade and imported before user settings, so user values and a user `[keyboard] bindings` override still win. Existing user `alacritty.toml` files are migrated once (marker `# quake-defaults-schema: 1`, timestamped `.bak` backup) with Alacritty 0.14+ `[general]` import syntax, Alacritty 0.13 top-level absolute import syntax, or a fail-closed manual snippet below 0.13. Removed the no-op `blur = true` line from the shipped user template without touching existing user blur settings.
+- **Windows 10 compatibility (best-effort):** Windows 11 remains primary; Windows 10 1809+ (build 17763+) is supported on a best-effort, no-regression basis. The installer refuses builds below 17763 before any change, warns on Windows 10, and `quake-env`/bug-report diagnostics normalize `Windows 11` vs `Windows 10` by build number instead of the misleading `ProductName`. README documents the support statement and limitations (no Windows acrylic blur, manual test coverage only, `winget` may be absent on LTSC/Server).
 
 ## Configuration & Tooling
 - `src/quake_common.ps1` / `src/install.ps1`: added version-aware managed import block generation, line-based TOML migration/removal helpers (preserving BOM/CRLF and unrelated user content), fail-closed preflight validation before deployment, and uninstaller cleanup that strips only the managed marker/import from a preserved `alacritty.toml`.
 - `.github/workflows/release.yml`: release ZIP now ships 16 files (3 root + 13 source), including `quake-defaults.toml`; `tests/run-workflow-checks.ps1` asserts the new source file.
 - `tests/QuakeCommon.Tests.ps1` / `tests/ManagedDefaults.Tests.ps1`: cover import block generation and path escaping, legacy migration/prepend, idempotent reruns, 0.13 ↔ 0.14 syntax replacement, unsafe/unsupported fail-closed cases, uninstaller marker/import removal, template invariants, and packaging file lists.
 - `README.md` / `tests/README.md`: document managed defaults, Alacritty 0.13/0.14 import syntax, `< 0.13` fail-closed behavior, and the 16-file release layout.
+- `src/quake_common.ps1` / `src/install.ps1` / `src/welcome.ps1`: added `Get-QuakeWindowsInfo` (build >= 22000 = Windows 11, else Windows 10; 17763 = ConPTY floor; injectable fields for tests), wrote `osName`/`osBuild`/`osUBR` into `.install-state.json` with backward-compatible preservation on calls that omit them, added the installer OS floor/warning gate after standalone modes (including under `-DryRun`), and reused the helper in `quake-env`.
+- `.github/ISSUE_TEMPLATE/bug_report.md` / `feature_request.md`: environment one-liner reuses the helper with a build-number fallback and Windows 10/11 wording.
+- `tests/QuakeCommon.Tests.ps1` / `tests/WindowsCompat.Tests.ps1` / `tests/README.md`: cover the helper boundaries/architectures/winget injection, install-state OS preservation, static wiring/docs parity, and the pending Windows 10 22H2 (19045) manual verification matrix.
 
 ---
 

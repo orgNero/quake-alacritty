@@ -463,6 +463,22 @@ if ($CheckForUpdates) {
 }
 
 # -----------------------------------------------------------------------------
+# OS compatibility gate (Windows 10 1809 / build 17763 floor; warn on Win10)
+# -----------------------------------------------------------------------------
+$windowsInfo = Get-QuakeWindowsInfo
+
+if (-not $windowsInfo.ConPtySupported) {
+    Write-Host "`n❌ Unsupported Windows version: $($windowsInfo.OSName) (Build $($windowsInfo.Build))." -ForegroundColor Red
+    Write-Host "   Quake Alacritty requires Windows 10 version 1809 (build 17763) or newer." -ForegroundColor Red
+    Write-Host "   Nothing was changed." -ForegroundColor Red
+    exit 1
+}
+
+if ($windowsInfo.OSName -eq 'Windows 10') {
+    Write-Warning "Windows 10 detected ($($windowsInfo.DisplayVersion) Build $($windowsInfo.Build)). Support is best-effort: no Windows acrylic blur and manual test coverage only."
+}
+
+# -----------------------------------------------------------------------------
 # Helper: Detect Interactive Execution
 # -----------------------------------------------------------------------------
 $explicitInstallParameters = @(
@@ -1310,7 +1326,8 @@ if (-not $sourceDirResolved) { $sourceDirResolved = "" }
 if (Test-ShouldApply "Write install state to $statePath (v$AppVersion, schema $ConfigSchema)") {
     Write-QuakeInstallState -TargetDir $TargetDir -Version $AppVersion -ConfigSchema $ConfigSchema `
         -GitCommit $gitCommit -InstalledAt $previousInstalledAt -Shell $stateShell -Layout $stateLayout `
-        -SourceType $sourceType -SourceDir $sourceDirResolved | Out-Null
+        -SourceType $sourceType -SourceDir $sourceDirResolved `
+        -OSName $windowsInfo.OSName -OSBuild $windowsInfo.CurrentBuild -OSUBR $windowsInfo.UBR | Out-Null
     Write-Host "  [State] Recorded install state: v$AppVersion (config schema $ConfigSchema, source $sourceType)" -ForegroundColor Green
 }
 

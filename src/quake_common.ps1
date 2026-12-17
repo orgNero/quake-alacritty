@@ -126,7 +126,10 @@ function Write-QuakeInstallState {
         [string]$Layout,
         [ValidateSet("repo", "zip", "")]
         [string]$SourceType,
-        [string]$SourceDir
+        [string]$SourceDir,
+        [string]$OSName = '',
+        [int]$OSBuild = 0,
+        [int]$OSUBR = 0
     )
 
     $statePath = Get-QuakeInstallStatePath -TargetDir $TargetDir
@@ -152,6 +155,20 @@ function Write-QuakeInstallState {
         $null -ne $existing.PSObject.Properties['sourceDir']) {
         $SourceDir = [string]$existing.sourceDir
     }
+    if ([string]::IsNullOrWhiteSpace($OSName) -and $null -ne $existing -and
+        $null -ne $existing.PSObject.Properties['osName']) {
+        $OSName = [string]$existing.osName
+    }
+    if ($OSBuild -eq 0 -and $null -ne $existing -and
+        $null -ne $existing.PSObject.Properties['osBuild']) {
+        $parsedBuild = 0
+        if ([int]::TryParse([string]$existing.osBuild, [ref]$parsedBuild)) { $OSBuild = $parsedBuild }
+    }
+    if ($OSUBR -eq 0 -and $null -ne $existing -and
+        $null -ne $existing.PSObject.Properties['osUBR']) {
+        $parsedUbr = 0
+        if ([int]::TryParse([string]$existing.osUBR, [ref]$parsedUbr)) { $OSUBR = $parsedUbr }
+    }
 
     $state = [ordered]@{
         version      = $Version
@@ -164,6 +181,9 @@ function Write-QuakeInstallState {
         targetDir    = $TargetDir
         sourceType   = $SourceType
         sourceDir    = $SourceDir
+        osName       = $OSName
+        osBuild      = $OSBuild
+        osUBR        = $OSUBR
     }
 
     $json = $state | ConvertTo-Json -Depth 4
@@ -816,6 +836,107 @@ function Merge-QuakeIniContent {
         Text          = ($output -join $eol)
         AddedKeys     = @($addedKeys)
         AddedSections = @($addedSections)
+    }
+}
+
+# -----------------------------------------------------------------------------
+# Windows version detection
+# -----------------------------------------------------------------------------
+
+# Single source of truth for OS-version decisions across the installer,
+# welcome diagnostics and bug-report one-liner. `ProductName` is NOT usable for
+# this: Windows 11 still reports "Windows 10" there, so normalize on the build
+# number instead.
+#   * Build 22000 (Windows 11 21H2) = Windows 11 floor.
+#   * Build 17763 (Windows 10 1809) = practical ConPTY floor; the visor requires
+#     ConPTY-backed terminals, so the installer refuses older builds outright.
+# `DisplayVersion` is a human label only (e.g. 23H2 / 22H2) and never a version
+# decision. Parameter sentinels (0 / -1 / '' / '' / $null) mean "probe the host"
+# so tests can inject every field on Windows PowerShell 5.1 without a Win10 box.
+function Get-QuakeWindowsInfo {
+    [CmdletBinding()]
+    param(
+        [int]$CurrentBuild = 0,
+        [int]$UBR = -1,
+        [AllowEmptyString()][string]$DisplayVersion = '',
+        [AllowEmptyString()][string]$Architecture = '',
+        [AllowNull()][object]$WingetAvailable = $null
+    )
+
+    $regKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+    $reg = $null
+    if ($CurrentBuild -eq 0 -or $UBR -lt 0 -or [string]::IsNullOrWhiteSpace($DisplayVersion)) {
+        $reg = Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue
+    }
+
+    if ($CurrentBuild -eq 0) {
+        $parsedBuild = 0
+        if ($null -ne $reg -and $null -ne $reg.PSObject.Properties['CurrentBuild'] -and
+            [int]::TryParse([string]$reg.CurrentBuild, [ref]$parsedBuild)) {
+            $CurrentBuild = $parsedBuild
+        }
+        if ($CurrentBuild -eq 0) {
+            try { $CurrentBuild = [int][Environment]::OSVersion.Version.Build } catch { $CurrentBuild = 0 }
+        }
+    }
+
+    if ($UBR -lt 0) {
+        $UBR = 0
+        $parsedUbr = 0
+        if ($null -ne $reg -and $null -ne $reg.PSObject.Properties['UBR'] -and
+            [int]::TryParse([string]$reg.UBR, [ref]$parsedUbr)) {
+            $UBR = $parsedUbr
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($DisplayVersion) -and $null -ne $reg) {
+        if ($null -ne $reg.PSObject.Properties['DisplayVersion'] -and
+            -not [string]::IsNullOrWhiteSpace([string]$reg.DisplayVersion)) {
+            $DisplayVersion = [string]$reg.DisplayVersion
+        } elseif ($null -ne $reg.PSObject.Properties['ReleaseId'] -and
+            -not [string]::IsNullOrWhiteSpace([string]$reg.ReleaseId)) {
+            $DisplayVersion = [string]$reg.ReleaseId
+        }
+    }
+    if ($null -eq $DisplayVersion) { $DisplayVersion = '' }
+
+    $archFromHost = $false
+    if ([string]::IsNullOrWhiteSpace($Architecture)) {
+        $archFromHost = $true
+        $architectureValue = $env:PROCESSOR_ARCHITECTURE
+        if ($architectureValue -eq 'x86' -and -not [string]::IsNullOrWhiteSpace($env:PROCESSOR_ARCHITEW6432)) {
+            $architectureValue = $env:PROCESSOR_ARCHITEW6432
+        }
+        $Architecture = $architectureValue
+    }
+    $Architecture = ([string]$Architecture).Trim().ToUpperInvariant()
+    if ([string]::IsNullOrWhiteSpace($Architecture)) { $Architecture = 'Unknown' }
+
+    if ($null -eq $WingetAvailable) {
+        $HasWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
+    } else {
+        $HasWinget = [bool]$WingetAvailable
+    }
+
+    $osName = if ($CurrentBuild -ge 22000) { 'Windows 11' } else { 'Windows 10' }
+    $build = if ($UBR -gt 0) { "$CurrentBuild.$UBR" } else { "$CurrentBuild" }
+    $conPtySupported = ($CurrentBuild -ge 17763)
+
+    $is64Bit = ($Architecture -eq 'AMD64' -or $Architecture -eq 'ARM64')
+    if (-not $is64Bit -and $archFromHost -and $Architecture -eq 'Unknown') {
+        try { $is64Bit = [bool][Environment]::Is64BitOperatingSystem } catch { $is64Bit = $false }
+    }
+
+    return [pscustomobject]@{
+        OSName          = $osName
+        CurrentBuild    = $CurrentBuild
+        UBR             = $UBR
+        Build           = $build
+        DisplayVersion  = $DisplayVersion
+        Architecture    = $Architecture
+        ConPtySupported = $conPtySupported
+        HasWinget       = $HasWinget
+        CanRunAlacritty = ($conPtySupported -and $is64Bit)
     }
 }
 
